@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -9,6 +9,8 @@ const databasePath = path.resolve(
     currentDirectory,
     "../../data/event-ticketing.db"
 );
+
+mkdirSync(path.dirname(databasePath), { recursive: true });
 
 export function createDatabase() {
     const db = new DatabaseSync(databasePath);
