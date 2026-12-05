@@ -43,12 +43,14 @@ export function createAuthService(repository) {
                 );
             }
 
-            const role = input.role ?? "attendee";
+            if (input.role && input.role !== "attendee") {
+          throw new DomainError(
+         "Public registration is only available for attendees.",
+         "FORBIDDEN"
+         );
+         }
 
-            if (!ALLOWED_ROLES.includes(role)) {
-                throw new DomainError("The selected role is invalid.");
-            }
-
+            const role = "attendee";
             const existingUser = await repository.getUserByEmail(email);
 
             if (existingUser) {

@@ -8,12 +8,14 @@ import { createEventService } from "../services/eventService.js";
 import { createBookingService } from "../services/bookingService.js";
 import { createMockPaymentGateway } from "../lib/mockPaymentGateway.js";
 import { createWaitlistService } from "../services/waitlistService.js";
+import { createCheckInService } from "../services/checkInService.js";
 import { createSeatService } from "../services/seatService.js";
 import { registerApiRoutes } from "../routes/apiRoutes.js";
 import { DomainError } from "../errors.js";
 import { createAuthService } from "../services/authService.js";
 import { registerAuthRoutes } from "../routes/auth.js";
 import {createMaintenanceJob} from "../jobs/maintenance.js";
+import { createIpRateLimiter } from "../lib/rateLimiter.js";
 
 
 const DEFAULT_PUBLIC_DIR = fileURLToPath(
@@ -34,8 +36,11 @@ const CONTENT_TYPES = {
 
 function sendJson(response, statusCode, payload) {
     response.writeHead(statusCode, {
-        "Content-Type": "application/json; charset=utf-8"
-    });
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+});
     response.end(JSON.stringify(payload));
 }
 
@@ -106,9 +111,12 @@ async function serveStatic(response, pathname, publicDir) {
 
         const contents = await fs.readFile(realFile);
         response.writeHead(200, {
-            "Content-Type": CONTENT_TYPES[path.extname(realFile).toLowerCase()] ??
-                "application/octet-stream"
-        });
+    "Content-Type": CONTENT_TYPES[path.extname(realFile).toLowerCase()] ??
+        "application/octet-stream",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+});
         response.end(contents);
     } catch {
         sendJson(response, 404, {
@@ -134,7 +142,10 @@ function statusForError(error) {
         INVALID_TRANSITION: 409,
         PAYMENT_DECLINED: 409,
         DUPLICATE_TIER: 409,
-        REFERENCE_COLLISION: 409
+        REFERENCE_COLLISION: 409,
+        INVALID: 400,
+        ALREADY_CHECKED_IN: 409,
+        RATE_LIMITED: 429
     };
     return statuses[error.code] ?? 400;
 }
@@ -142,12 +153,14 @@ function statusForError(error) {
 export function createApp({
     publicDir = DEFAULT_PUBLIC_DIR,
     repository = createMemoryRepository(),
-    paymentGateway = createMockPaymentGateway()
+    paymentGateway = createMockPaymentGateway(),
+    ticketSecret = process.env.TICKET_SECRET
 } = {}) {
     const router = new Router();
     const eventService = createEventService(repository);
-    const bookingService = createBookingService(repository, paymentGateway);
+    const bookingService = createBookingService(repository, paymentGateway, { ticketSecret });
     const waitlistService = createWaitlistService(repository, bookingService);
+    const checkInService = createCheckInService(repository, {ticketSecret});
     const seatService = createSeatService(repository, waitlistService);
 
 bookingService.setSeatService(seatService);
@@ -158,12 +171,31 @@ const maintenanceJob = createMaintenanceJob(
     waitlistService
 );
 
-const authService = createAuthService(repository);   
+const authService = createAuthService(repository);
+const loginRateLimit = createIpRateLimiter({
+    limit: 5,
+    windowMs: 15 * 60 * 1000
+});
+
+const checkInRateLimit = createIpRateLimiter({
+    limit: 10,
+    windowMs: 60 * 1000
+});   
     
 
     router.get("/health", () => ({ status: "ok" }));
-    registerApiRoutes(router, { eventService, bookingService, waitlistService });
-    registerAuthRoutes(router, { authService });
+    registerApiRoutes(router, {
+    eventService,
+    bookingService,
+    waitlistService,
+    checkInService,
+    checkInRateLimit
+});
+
+registerAuthRoutes(router, {
+    authService,
+    loginRateLimit
+});
 
     const server = http.createServer(async (request, response) => {
         try {

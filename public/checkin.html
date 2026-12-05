@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Staff Check-in</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Event Ticket Check-in</h1>
+    </header>
+
+    <main>
+        <section>
+            <h2>Scan attendee ticket</h2>
+            <p>Enter the event ID and scan or paste the attendee's ticket code.</p>
+
+            <form id="checkin-form">
+                <label for="event-id">Event ID</label>
+                <input id="event-id" name="eventId" type="text" required>
+
+                <label for="ticket-token">Ticket code</label>
+                <textarea id="ticket-token" name="token" rows="4" required></textarea>
+
+                <button type="button" id="start-scan">Start camera scanner</button>
+                <button type="button" id="stop-scan" disabled>Stop scanner</button>
+
+                <video id="camera-preview" width="300" height="220" autoplay muted playsinline></video>
+
+                <button type="submit">Check in attendee</button>
+            </form>
+
+            <p id="message" role="status" aria-live="polite"></p>
+        </section>
+    </main>
+
+    <script type="module" src="js/pages/checkin.js"></script>
+</body>
+</html>

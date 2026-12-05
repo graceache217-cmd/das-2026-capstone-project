@@ -50,7 +50,9 @@ function toBooking(row) {
         paidAt: row.paid_at,
         cancelledAt: row.cancelled_at,
         refundedAt: row.refunded_at,
-        refundAmountCents: row.refund_amount_cents
+        refundAmountCents: row.refund_amount_cents,
+        ticketToken: row.ticket_token,
+        checkedInAt: row.checked_in_at
         
     };
 }
@@ -215,18 +217,44 @@ function toBooking(row) {
          return toBooking(row);
          },
 
+         async checkInBookingAtomic(reference, eventId, checkedInAt) {
+    const row = db.prepare(`
+        UPDATE bookings
+        SET status = 'checked_in',
+            checked_in_at = ?
+        WHERE reference = ?
+          AND event_id = ?
+          AND status = 'paid'
+        RETURNING reference, event_id, status, checked_in_at
+    `).get(
+        checkedInAt,
+        String(reference).toUpperCase(),
+        eventId
+    );
+
+    if (!row) return null;
+
+    return {
+        reference: row.reference,
+        eventId: row.event_id,
+        status: row.status,
+        checkedInAt: row.checked_in_at
+    };
+},
+
           async saveBooking(booking) {
          db.prepare(`
          INSERT INTO bookings (
             id, reference, user_id, event_id, tier_id,
             customer_name, quantity, total_price_cents,
-            status, created_at, expires_at, paid_at,
+            status, created_at, expires_at, paid_at, ticket_token,
             cancelled_at, refunded_at, refund_amount_cents)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(reference) DO UPDATE SET
             status = excluded.status,
             expires_at = excluded.expires_at,
             paid_at = excluded.paid_at,
+            ticket_token = excluded.ticket_token,
             cancelled_at = excluded.cancelled_at,
             refunded_at = excluded.refunded_at,
             refund_amount_cents = excluded.refund_amount_cents
@@ -243,6 +271,7 @@ function toBooking(row) {
          booking.createdAt,
          booking.expiresAt ?? null,
          booking.paidAt ?? null,
+         booking.ticketToken ?? null,
          booking.cancelledAt ?? null,
          booking.refundedAt ?? null,
          booking.refundAmountCents ?? null
@@ -545,3 +574,4 @@ function toBooking(row) {
         
     });
 }
+

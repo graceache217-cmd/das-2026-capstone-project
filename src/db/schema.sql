@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS bookings (
         )),
     created_at TEXT NOT NULL,
     paid_at TEXT,
+    checked_in_at TEXT,
     cancelled_at TEXT,
     refunded_at TEXT,
     refund_amount_cents INTEGER,

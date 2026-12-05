@@ -1,16 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../http/app.js";
+import { createMemoryRepository } from "../repositories/memory.js";
+import { signToken } from "../lib/token.js";
 
 process.env.JWT_SECRET =
     "build7-test-secret-for-api-123456789";
 
+  const repositoriesByServer = new Map();
 async function withServer(run, options = {}) {
-    const server = createApp(options);
+    const repository = createMemoryRepository();
+    const server = createApp({ ...options, repository });
+    
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
+repositoriesByServer.set(baseUrl, repository);
     try {
-        await run(baseUrl);
+        await run(baseUrl, repository);
     } finally {
         await new Promise((resolve, reject) => {
             server.close((error) => error ? reject(error) : resolve());
@@ -24,6 +30,7 @@ async function request(baseUrl, path, {
     method = "GET",
     body,
     userId,
+    repository,
     headers = {}
 } = {}) {
     let authorization = {};
@@ -36,30 +43,43 @@ async function request(baseUrl, path, {
         const serverTokens = tokensByServer.get(baseUrl);
 
         if (!serverTokens.has(userId)) {
-            const role = userId.startsWith("organizer")
-                ? "organizer"
-                : "attendee";
+            const repository = repositoriesByServer.get(baseUrl);
 
-            const signupResponse = await fetch(
-                `${baseUrl}/api/auth/signup`,
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
-                        email: `${userId}@example.com`,
-                        password: "securepass123",
-                        role
-                    })
-                }
-            );
+const signupResponse = await fetch(
+    `${baseUrl}/api/auth/signup`,
+    {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            email: `${userId}@example.com`,
+            password: "securepass123"
+        })
+    }
+);
 
-            const signupResult = await signupResponse.json();
+const signupResult = await signupResponse.json();
 
-            assert.equal(signupResponse.status, 201);
+assert.equal(signupResponse.status, 201);
 
-            serverTokens.set(userId, signupResult.token);
+if (userId.startsWith("organizer")) {
+    const user = await repository.getUser(signupResult.user.id);
+
+    await repository.saveUser({
+        ...user,
+        role: "organizer"
+    });
+
+    const token = signToken({
+        sub: user.id,
+        role: "organizer"
+    });
+
+    serverTokens.set(userId, token);
+} else {
+    serverTokens.set(userId, signupResult.token);
+}
         }
 
         authorization = {
@@ -163,6 +183,8 @@ test("API creates, publishes, searches, books, declines and successfully pays", 
         assert.equal(retry.response.status, 200);
         assert.equal(retry.data.status, "paid");
         assert.equal(retry.data.reference, booking.reference);
+        assert.equal(typeof retry.data.ticketToken, "string");
+        assert.ok(retry.data.ticketToken.length > 0);
 
         const paidCancel = await request(baseUrl, `/api/bookings/${booking.reference}/cancel`, {
             method: "POST", userId: "attendee-1"

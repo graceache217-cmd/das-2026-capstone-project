@@ -25,6 +25,13 @@ async function apiRequest(path, options = {}) {
     return data;
 }
 
+export async function checkInTicket({ eventId, token }) {
+    return apiRequest("/checkin", {
+        method: "POST",
+        body: JSON.stringify({ eventId, token })
+    });
+}
+
 export async function listEvents() {
     return apiRequest("/events");
 }

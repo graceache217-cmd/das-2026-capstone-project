@@ -102,6 +102,29 @@ export function createMemoryRepository() {
           return copyRecord(updated);
           },
 
+          async checkInBookingAtomic(reference, eventId, checkedInAt) {
+         const key = String(reference).toUpperCase();
+         const booking = bookings.get(key);
+
+         if (
+         !booking ||
+         booking.eventId !== eventId ||
+         booking.status !== "paid"
+         ) {
+         return null;
+         }
+
+         const updated = {
+          ...booking,
+         status: "checked_in",
+         checkedInAt
+         };
+
+         bookings.set(key, updated);
+
+         return copyRecord(updated);
+         },
+
           async saveWaitlistEntry(entry) {
             const saved = copyRecord(entry);
             waitlistEntries.set(saved.id, saved);

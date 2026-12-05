@@ -49,6 +49,46 @@ test("signup creates an account and returns a signed token", async (t) => {
     assert.equal("passwordHash" in result.user, false);
 });
 
+test("public signup rejects organizer and staff roles", async (t) => {
+    const repository = createMemoryRepository();
+    const server = createApp({ repository });
+
+    await new Promise((resolve) => {
+        server.listen(0, resolve);
+    });
+
+    t.after(() => new Promise((resolve, reject) => {
+        server.close((error) => {
+            if (error) reject(error);
+            else resolve();
+        });
+    }));
+
+    const address = server.address();
+
+    for (const role of ["organizer", "staff"]) {
+        const response = await fetch(
+            `http://127.0.0.1:${address.port}/api/auth/signup`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    email: `${role}@example.com`,
+                    password: "securepass123",
+                    role
+                })
+            }
+        );
+
+        const result = await response.json();
+
+        assert.equal(response.status, 403);
+        assert.equal(result.error.code, "FORBIDDEN");
+    }
+});
+
 test("login accepts correct credentials and rejects a wrong password", async (t) => {
     const repository = createMemoryRepository();
     const server = createApp({ repository });

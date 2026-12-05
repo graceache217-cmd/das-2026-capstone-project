@@ -338,3 +338,17 @@ How I verified the work
 What I learned
 
 I learned how to implement refund policies, manage waitlists, use scheduled maintenance jobs, control time in automated tests, debug JavaScript errors, and verify application behaviour with unit and integration tests.
+
+## Build 9 — AI mistake: Incorrect frontend API import
+
+**What AI got wrong:**  
+AI initially instructed me to import `apiRequest` directly into the check-in page. However, `apiRequest` was not exported from `public/js/api.js`.
+
+**Why it was wrong:**  
+The function was declared privately inside the API module, so another file could not import it.
+
+**How we corrected it:**  
+We added an exported `checkInTicket()` function inside `api.js`. It reuses the existing private `apiRequest()` helper to communicate with the check-in endpoint.
+
+**Lesson learned:**  
+Always inspect a module's exports before importing functions from it.

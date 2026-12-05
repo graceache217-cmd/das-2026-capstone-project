@@ -1,4 +1,4 @@
-import { getMyBookings, getMyWaitlist, acceptWaitlistOffer, cancelBooking, getCancellationPreview } from "../api.js";
+import { getMyBookings, getMyWaitlist, acceptWaitlistOffer, cancelBooking, getCancellationPreview, pay } from "../api.js";
 import { getToken, clearSession } from "../session.js";
 import { el, formatMoney } from "../ui.js";
 
@@ -37,6 +37,33 @@ async function showTickets() {
         el("p", {}, [`Status: ${booking.status}`])
     ]);
 
+    if (booking.status === "pending") {
+    card.append(
+        el("button", {
+            type: "button",
+            onclick: () => payBooking(booking.reference)
+        }, ["Pay now"])
+    );
+}
+
+    if (booking.status === "paid" && booking.ticketToken) {
+        const qr = window.qrcode(0, "M");
+        qr.addData(booking.ticketToken);
+        qr.make();
+
+        const qrImage = el("img", {
+            src: qr.createDataURL(5),
+            alt: `QR code for booking ${booking.reference}`,
+            width: 200,
+            height: 200
+        });
+
+        card.append(
+            el("h3", {}, ["Your ticket QR code"]),
+            qrImage,
+            el("p", {}, ["Show this code to staff at the event entrance."])
+        );
+    }
     if (booking.status === "pending" || booking.status === "paid") {
         card.append(
             el("button", {
@@ -145,6 +172,18 @@ async function cancelBookingWithPreview(reference) {
 
         message.textContent =
             `Booking cancelled. Refund amount: ${refundAmount}.`;
+
+        await showTickets();
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
+async function payBooking(reference) {
+    try {
+        await pay(reference);
+
+        message.textContent = "Payment successful. Your ticket is ready.";
 
         await showTickets();
     } catch (error) {

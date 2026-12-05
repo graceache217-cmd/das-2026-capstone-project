@@ -50,6 +50,7 @@ function createTestDatabase() {
             created_at TEXT NOT NULL,
             expires_at TEXT,
             paid_at TEXT,
+            ticket_token TEXT,
             cancelled_at TEXT,
             refunded_at TEXT,
             refund_amount_cents INTEGER,
@@ -98,10 +99,12 @@ test("50 simultaneous bookings for one ticket allow exactly one success", async 
     seedTestDatabase(db);
 
     const bookingService = createBookingService(repository, {
-        async charge() {
-            return { status: "succeeded" };
-        }
-    });
+      async charge() {
+        return { status: "succeeded" };
+    }
+}, {
+    ticketSecret: "test-ticket-secret-at-least-32-characters"
+});
 
     try {
         const attempts = Array.from({ length: 50 }, (_, index) =>

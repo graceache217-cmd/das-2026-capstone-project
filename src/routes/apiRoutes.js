@@ -10,6 +10,7 @@ function userIdFrom(request) {
 }
 
 const requireOrganizer = requireRole("organizer");
+const requireStaff = requireRole("staff");
 function requireCaller(request) {
     if (typeof userIdFrom(request) !== "string" || userIdFrom(request).trim() === "") {
         throw new DomainError("The x-user-id header is required.", "UNAUTHENTICATED");
@@ -24,7 +25,16 @@ function queryBoolean(value, name) {
     throw new DomainError(`${name} must be true or false.`, "VALIDATION");
 }
 
-export function registerApiRoutes(router, { eventService, bookingService, waitlistService }) {
+export function registerApiRoutes(router, { eventService, bookingService, waitlistService, checkInService, checkInRateLimit }) {
+    router.post("/api/checkin", async ({ request }) => {
+        checkInRateLimit(request);
+        requireStaff(request);
+
+        return httpResult(
+            200,
+            await checkInService.checkIn(request.body ?? {})
+        );
+    });
     router.post("/api/events", async ({ request }) => {
      const user = requireOrganizer(request);
      return httpResult(201, await eventService.createEvent(request.body ?? {}, user.id));
@@ -46,6 +56,8 @@ export function registerApiRoutes(router, { eventService, bookingService, waitli
      const user = requireOrganizer(request);
      return httpResult(200, await eventService.unpublishEvent(params.id, user.id));
     });
+
+
 
     router.get("/api/events", async ({ url }) => {
         const params = url.searchParams;

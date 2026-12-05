@@ -41,7 +41,9 @@ async function createPaidBooking(eventDaysAway, options = {}) {
         available: 10
     });
 
-    const service = createBookingService(repository, paymentGateway);
+    const service = createBookingService(repository, paymentGateway, {
+    ticketSecret: "test-ticket-secret-at-least-32-characters"
+});
 
     const booking = await service.bookTickets({
         eventId: EVENT_ID,

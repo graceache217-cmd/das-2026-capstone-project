@@ -3,6 +3,7 @@ import { newId, newReference } from "../ids.js";
 import { assertTransition } from "../domain/bookingStateMachine.js";
 import { calculateRefund } from "../domain/refundPolicy.js";
 import { now } from "../lib/clock.js";
+import { signTicketToken } from "../lib/ticketToken.js";
 
 function requireUser(userId) {
     if (typeof userId !== "string" || userId.trim() === "") {
@@ -27,7 +28,11 @@ function assertOwner(booking, userId) {
     }
 }
 
-export function createBookingService(repository, paymentGateway) {
+export function createBookingService(
+    repository,
+    paymentGateway,
+    { ticketSecret = process.env.TICKET_SECRET } = {}
+) {
     let seatService = null;
     return {
         setSeatService(service) {
@@ -114,6 +119,9 @@ export function createBookingService(repository, paymentGateway) {
             }
             booking.status = "paid";
             booking.paidAt = new Date().toISOString();
+            booking.ticketToken = signTicketToken(booking.reference, {
+            secret: ticketSecret
+           });
             await repository.saveBooking(booking);
             return booking;
          },
