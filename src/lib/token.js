@@ -1,52 +1,125 @@
-// Build 9: signed tokens (HS256, the same format as a JWT) with node:crypto.
-//
-// A token is three base64url parts joined by dots:  header.payload.signature
-// The server signs the first two parts with a secret only it knows. Anyone can
-// READ a token, but nobody can change it without breaking the signature.
-// So a token proves who the user is and what role they have, with no database
-// lookup on every request.
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { DomainError } from "../errors.js";
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+const DEFAULT_EXPIRY_SECONDS = 60 * 60;
 
-const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const sign = (data, secret) => createHmac('sha256', secret).update(data).digest();
+function getSecret(secret = process.env.JWT_SECRET) {
+    if (typeof secret !== "string" || secret.length < 32) {
+        throw new Error(
+            "JWT_SECRET must be set and contain at least 32 characters."
+        );
+    }
 
-function requireSecret(secret) {
-  if (typeof secret !== 'string' || secret.length < 16) {
-    throw new TypeError('The signing secret must be a string of at least 16 characters');
-  }
+    return secret;
 }
 
-// claims: for example { sub: userId, role: 'attendee' }
-export function signToken(claims, secret, { expiresInSeconds = 8 * 60 * 60, now = Date.now } = {}) {
-  requireSecret(secret);
-  const issuedAt = Math.floor(now() / 1000);
-  const header = encode({ alg: 'HS256', typ: 'JWT' });
-  const payload = encode({ ...claims, iat: issuedAt, exp: issuedAt + expiresInSeconds });
-  const signature = sign(`${header}.${payload}`, secret).toString('base64url');
-  return `${header}.${payload}.${signature}`;
+function encode(value) {
+    return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-// Returns the claims, or null for anything wrong: not a token, edited, signed
-// with another secret, the wrong algorithm, or expired.
-export function verifyToken(token, secret, { now = Date.now } = {}) {
-  requireSecret(secret);
-  const parts = String(token).split('.');
-  if (parts.length !== 3) return null;
-  const [header, payload, signature] = parts;
+function createSignature(input, secret) {
+    return createHmac("sha256", secret)
+        .update(input)
+        .digest("base64url");
+}
 
-  try {
-    // Only HS256 is accepted. A token that says alg is "none" is refused.
-    if (JSON.parse(Buffer.from(header, 'base64url').toString()).alg !== 'HS256') return null;
+export function signToken(
+    payload,
+    { secret, expiresInSeconds = DEFAULT_EXPIRY_SECONDS } = {}
+) {
+    const signingSecret = getSecret(secret);
 
-    const expected = sign(`${header}.${payload}`, secret);
-    const actual = Buffer.from(signature, 'base64url');
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+    if (
+        !payload ||
+        typeof payload !== "object" ||
+        Array.isArray(payload)
+    ) {
+        throw new TypeError("Token payload must be an object.");
+    }
 
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (typeof claims.exp !== 'number' || claims.exp <= now() / 1000) return null;
-    return claims;
-  } catch {
-    return null;
-  }
+    if (
+        !Number.isSafeInteger(expiresInSeconds) ||
+        expiresInSeconds < 1
+    ) {
+        throw new TypeError("Token expiry must be a positive whole number.");
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+
+    const header = encode({
+        alg: "HS256",
+        typ: "JWT"
+    });
+
+    const body = encode({
+        ...payload,
+        iat: now,
+        exp: now + expiresInSeconds
+    });
+
+    const unsignedToken = `${header}.${body}`;
+    const signature = createSignature(unsignedToken, signingSecret);
+
+    return `${unsignedToken}.${signature}`;
+}
+
+export function verifyToken(token, { secret } = {}) {
+    try {
+        const signingSecret = getSecret(secret);
+
+        if (typeof token !== "string") {
+            throw new Error("Invalid token.");
+        }
+
+        const parts = token.split(".");
+
+        if (parts.length !== 3) {
+            throw new Error("Invalid token.");
+        }
+
+        const [encodedHeader, encodedPayload, suppliedSignature] = parts;
+
+        const header = JSON.parse(
+            Buffer.from(encodedHeader, "base64url").toString("utf8")
+        );
+
+        if (header.alg !== "HS256") {
+            throw new Error("Unsupported token algorithm.");
+        }
+
+        const expectedSignature = createSignature(
+            `${encodedHeader}.${encodedPayload}`,
+            signingSecret
+        );
+
+        const expectedBuffer = Buffer.from(expectedSignature);
+        const suppliedBuffer = Buffer.from(suppliedSignature);
+
+        if (
+            expectedBuffer.length !== suppliedBuffer.length ||
+            !timingSafeEqual(expectedBuffer, suppliedBuffer)
+        ) {
+            throw new Error("Invalid signature.");
+        }
+
+        const payload = JSON.parse(
+            Buffer.from(encodedPayload, "base64url").toString("utf8")
+        );
+
+        const now = Math.floor(Date.now() / 1000);
+
+        if (
+            !Number.isSafeInteger(payload.exp) ||
+            payload.exp <= now
+        ) {
+            throw new Error("Token has expired or has no valid expiry.");
+        }
+
+        return payload;
+    } catch {
+        throw new DomainError(
+            "A valid authentication token is required.",
+            "UNAUTHENTICATED"
+        );
+    }
 }

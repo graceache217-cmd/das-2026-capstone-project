@@ -1,46 +1,57 @@
 <!doctype html>
 <html lang="en">
-  <head>
+<head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Event Ticketing</title>
-    <link rel="stylesheet" href="/css/styles.css">
-  </head>
-  <body>
-    <header class="site-header">
-      <a class="brand" href="/">Event Ticketing</a>
-      <a href="/docs">API docs</a>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Discover Events</h1>
+        <p>Find and book tickets for upcoming events.</p>
+
+        <nav>
+            <a href="login.html">Login / Sign up</a>
+            <a href="tickets.html">My Tickets</a>
+            <a href="organizer.html">Organizer Dashboard</a>
+        </nav>
     </header>
+
     <main>
-      <h1>Find an event</h1>
+        <section id="event-filters">
+            <label for="event-search">Search events</label>
+            <input
+                type="search"
+                id="event-search"
+                placeholder="Search by event title or venue">
 
-      <form id="filters" class="filters">
-        <div class="field">
-          <label for="q">Search events</label>
-          <input id="q" name="q" type="search" placeholder="Title or venue">
-        </div>
-        <div class="field">
-          <label for="city">City</label>
-          <select id="city" name="city"><option value="">All cities</option></select>
-        </div>
-        <div class="field">
-          <label for="maxPrice">Maximum price (₦)</label>
-          <input id="maxPrice" name="maxPrice" type="number" min="0" step="100" inputmode="numeric">
-        </div>
-        <div class="field">
-          <label for="sort">Sort by</label>
-          <select id="sort" name="sort">
-            <option value="date">Date</option>
-            <option value="price">Price</option>
-            <option value="availability">Availability</option>
-          </select>
-        </div>
-        <button type="submit" class="primary">Apply</button>
-      </form>
+            <label for="city-filter">Filter by city</label>
+            <select id="city-filter">
+                <option value="">All cities</option>
+                <option value="Akure">Akure</option>
+            </select>
 
-      <p id="status" role="status" class="status"></p>
-      <ul id="events" class="event-list"></ul>
+            <label for="max-price">Maximum ticket price (₦)</label>
+            <input
+                type="number"
+                id="max-price"
+                min="0"
+                placeholder="Enter maximum price">
+
+            <label for="sort-events">Sort events by</label>
+            <select id="sort-events">
+                <option value="date">Date</option>
+                <option value="price">Price</option>
+                <option value="availability">Availability</option>
+            </select>
+        </section>
+
+        <section id="event-list">
+            <p>Loading events...</p>
+        </section>
     </main>
-    <script type="module" src="/js/pages/home.js"></script>
-  </body>
+
+    <script type="module" src="js/pages/home.js"></script>
+</body>
 </html>

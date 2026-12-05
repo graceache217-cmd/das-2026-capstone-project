@@ -1,99 +1,203 @@
-// Build 4: a repository that keeps everything in memory.
-// It only reads and writes. Every rule lives in the services.
-// Build 5 adds src/repositories/sqlite.js with the same async methods. The
-// server uses SQLite; this one stays for fast tests and comparison.
-//
-// Records are copied in and out, so a caller can never change stored data by
-// editing an object it was handed. That is how a real database behaves too.
+// In-memory persistence. The repository exposes async methods so services do
+// not depend on Maps or on this storage implementation.
+function copyEvent(event) {
+    return event ? { ...event, tierIds: [...event.tierIds] } : null;
+}
 
-const copy = (record) => (record === undefined ? undefined : structuredClone(record));
+function copyRecord(record) {
+    return record ? { ...record } : null;
+}
 
 export function createMemoryRepository() {
-  const users = new Map(); // userId -> user
-  const events = new Map(); // eventId -> event
-  const tiers = new Map(); // tierId -> tier
-  const bookings = new Map(); // reference -> booking  (O(1) lookup by reference)
+    const events = new Map();
+    const tiers = new Map();
+    const bookings = new Map();
+    const users = new Map();
+    const waitlistEntries = new Map();
+    const waitlistOffers = new Map();
 
-  return {
-    async insertUser(user) {
-      if ([...users.values()].some((existing) => existing.email === user.email)) {
-        throw new Error('UNIQUE constraint failed: users.email');
-      }
-      users.set(user.id, copy(user));
-      return copy(user);
-    },
-    async findUserByEmail(email) {
-      return copy([...users.values()].find((user) => user.email === email));
-    },
-    async findUserById(id) {
-      return copy(users.get(id));
-    },
+    return Object.freeze({
+        async getUser(id) {
+            return copyRecord(users.get(id));
+        },
 
-    async insertEvent(event) {
-      events.set(event.id, copy(event));
-      return copy(event);
-    },
-    async findEvent(id) {
-      return copy(events.get(id));
-    },
-    async updateEvent(event) {
-      events.set(event.id, copy(event));
-      return copy(event);
-    },
-    async listEvents() {
-      return [...events.values()].map(copy);
-    },
-    async listEventsByOrganizer(organizerId) {
-      return [...events.values()].filter((event) => event.organizerId === organizerId).map(copy);
-    },
+        async getUserByEmail(email) {
+            const user = [...users.values()].find(
+                (item) => item.email === email
+            );
 
-    async insertTier(tier) {
-      tiers.set(tier.id, copy(tier));
-      return copy(tier);
-    },
-    async findTier(id) {
-      return copy(tiers.get(id));
-    },
-    async updateTier(tier) {
-      tiers.set(tier.id, copy(tier));
-      return copy(tier);
-    },
-    async listTiersForEvent(eventId) {
-      return [...tiers.values()].filter((tier) => tier.eventId === eventId).map(copy);
-    },
+            return copyRecord(user);
+        },
 
-    // The same contract as sqlite.js: check and take the seats in one step.
-    // There is no `await` between the check and the change, and JavaScript
-    // runs one piece of code at a time, so no other request can get in between.
-    async reserveSeats(tierId, quantity) {
-      const tier = tiers.get(tierId);
-      if (!tier || tier.sold + quantity > tier.capacity) return false;
-      tier.sold += quantity;
-      return true;
-    },
-    async releaseSeats(tierId, quantity) {
-      const tier = tiers.get(tierId);
-      if (!tier || tier.sold < quantity) return false;
-      tier.sold -= quantity;
-      return true;
-    },
+        async saveUser(user) {
+            const saved = copyRecord(user);
+            users.set(saved.id, saved);
+            return copyRecord(saved);
+        },
+        async getEvent(id) { return copyEvent(events.get(id)); },
+        async listEvents() { return [...events.values()].map(copyEvent); },
+        async saveEvent(event) {
+            const saved = copyEvent(event);
+            events.set(saved.id, saved);
+            return copyEvent(saved);
+       },
 
-    async insertBooking(booking) {
-      bookings.set(booking.reference, copy(booking));
-      return copy(booking);
-    },
-    async findBookingByReference(reference) {
-      return copy(bookings.get(reference));
-    },
-    async listBookingsForUser(userId) {
-      // Newest first, the same order as sqlite.js.
-      return [...bookings.values()].filter((booking) => booking.userId === userId).reverse().map(copy);
-    },
-    async updateBooking(booking) {
-      bookings.set(booking.reference, copy(booking));
-      return copy(booking);
-    },
+          async getTier(id) { return copyRecord(tiers.get(id)); },
+          async listTiersByEvent(eventId) {
+            return [...tiers.values()]
+                .filter((tier) => tier.eventId === eventId)
+                .map(copyRecord);
+             },
+             async saveTier(tier) {
+            const saved = copyRecord(tier);
+            tiers.set(saved.id, saved);
+            return copyRecord(saved);
+            },
 
-    close() {},
-  };
+         async reserveTickets(tierId, quantity) {
+         const tier = tiers.get(tierId);
+
+         if (!tier || tier.available < quantity) {
+         return false;
+         }
+
+          tier.available -= quantity;
+         return true;
+         },
+
+         async releaseTickets(tierId, quantity) {
+         const tier = tiers.get(tierId);
+
+          if (!tier || tier.available + quantity > tier.capacity) {
+         return false;
+         }
+
+         tier.available += quantity;
+         return true;
+         },
+
+         async getBooking(reference) {
+            return copyRecord(bookings.get(String(reference).toUpperCase()));
+         },
+         async saveBooking(booking) {
+            const saved = copyRecord(booking);
+            bookings.set(saved.reference.toUpperCase(), saved);
+            return copyRecord(saved);
+         },
+
+         async updateBookingIfStatus(reference, expectedStatus, updates) {
+         const key = String(reference).toUpperCase();
+         const booking = bookings.get(key);
+
+         if (!booking || booking.status !== expectedStatus) {
+         return false;
+         }
+
+         const updated = {
+         ...booking,
+         ...updates
+         };
+
+         bookings.set(key, updated);
+          return copyRecord(updated);
+          },
+
+          async saveWaitlistEntry(entry) {
+            const saved = copyRecord(entry);
+            waitlistEntries.set(saved.id, saved);
+            return copyRecord(saved);
+         },
+
+         async getWaitlistEntry(id) {
+            return copyRecord(waitlistEntries.get(id));
+         },
+
+         async findWaitlistEntry(tierId, userId) {
+            const entry = [...waitlistEntries.values()].find(
+                item => item.tierId === tierId &&
+                    item.userId === userId &&
+                    (item.status === "waiting" || item.status === "offered")
+            );
+            return copyRecord(entry);
+         },
+
+         async listWaitlistEntriesByTier(tierId) {
+            return [...waitlistEntries.values()]
+                .filter(item =>
+                    item.tierId === tierId &&
+                    item.status === "waiting"
+                )
+                .sort((a, b) =>
+                    a.createdAt.localeCompare(b.createdAt)
+                )
+                .map(copyRecord);
+            },
+
+            async listOfferedWaitlistEntriesByTier(tierId) {
+            return [...waitlistEntries.values()]
+                .filter(item =>
+                    item.tierId === tierId &&
+                    item.status === "offered"
+                )
+                .map(copyRecord);
+            },
+
+            async listWaitlistEntriesByUser(userId) {
+         return [...waitlistEntries.values()]
+         .filter(item => item.userId === userId)
+         .map(entry => ({
+            ...copyRecord(entry),
+            offer: copyRecord(
+                [...waitlistOffers.values()].find(
+                    item => item.waitlistEntryId === entry.id
+                )
+            )
+         }));
+         },
+
+         async updateWaitlistEntryIfStatus(id, expectedStatus, updates) {
+            const entry = waitlistEntries.get(id);
+
+            if (!entry || entry.status !== expectedStatus) {
+                return null;
+            }
+
+            const updated = { ...entry, ...updates };
+            waitlistEntries.set(id, updated);
+            return copyRecord(updated);
+         },
+
+         async saveWaitlistOffer(offer) {
+            const saved = copyRecord(offer);
+            waitlistOffers.set(saved.id, saved);
+            return copyRecord(saved);
+         },
+
+         async getWaitlistOffer(id) {
+            return copyRecord(waitlistOffers.get(id));
+         },
+
+         async getPendingWaitlistOffer(entryId) {
+            const offer = [...waitlistOffers.values()].find(
+                item =>
+                    item.waitlistEntryId === entryId &&
+                    item.status === "pending"
+            );
+            return copyRecord(offer);
+         },
+
+         async updateWaitlistOfferIfStatus(id, expectedStatus, updates) {
+            const offer = waitlistOffers.get(id);
+
+            if (!offer || offer.status !== expectedStatus) {
+                return null;
+            }
+
+            const updated = { ...offer, ...updates };
+            waitlistOffers.set(id, updated);
+            return copyRecord(updated);
+         },
+
+         async listBookings() { return [...bookings.values()].map(copyRecord); }
+    });
 }

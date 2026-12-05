@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Organizer Dashboard</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Organizer Dashboard</h1>
+        <nav>
+            <a href="index.html">Discover Events</a>
+            <a href="tickets.html">My Tickets</a>
+        </nav>
+    </header>
+
+    <main>
+        <section>
+            <h2>Create an Event</h2>
+
+            <form id="event-form">
+                <label for="event-title">Event title</label>
+                <input id="event-title" name="title" required>
+
+                <label for="event-city">City</label>
+                <input id="event-city" name="city" required>
+
+                <label for="event-venue">Venue</label>
+                <input id="event-venue" name="venue" required>
+
+                <label for="event-date">Date</label>
+                <input id="event-date" name="date" type="date" required>
+
+                <button type="submit">Create Event</button>
+            </form>
+        </section>
+
+        <section id="organizer-events">
+            <h2>Your Events</h2>
+            <p>Loading your events...</p>
+        </section>
+
+        <p id="organizer-message" role="status"></p>
+    </main>
+
+    <script type="module" src="js/pages/organizer.js"></script>
+</body>
+</html>

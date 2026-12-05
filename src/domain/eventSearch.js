@@ -1,86 +1,290 @@
-// Pure functions: events in, events out. No store, no side effects.
-// That makes them trivial to test and reuse (the API and the UI can share them).
+import { DomainError } from "../errors.js";
+import { mergeSort } from "./sorting.js";
 
-import { mergeSort } from './sorting.js';
-import { DomainError } from './errors.js';
-
-// A summary is what the event list shows: the event plus numbers from its tiers.
-export function summarizeEvent(event, tiers) {
-  return {
-    id: event.id,
-    title: event.title,
-    city: event.city,
-    venue: event.venue,
-    startsAt: event.startsAt,
-    status: event.status,
-    tierCount: tiers.length,
-    minPriceCents: tiers.length ? Math.min(...tiers.map((t) => t.priceCents)) : null,
-    seatsLeft: tiers.reduce((total, t) => total + (t.capacity - t.sold), 0),
-  };
-}
-
-function parseDate(value, field, { endOfDay = false } = {}) {
-  const time = new Date(value).getTime();
-  if (Number.isNaN(time)) throw new DomainError('VALIDATION', `${field} must be a valid date`);
-  // "2026-12-05" as an upper bound should include the whole of the 5th.
-  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(value));
-  return endOfDay && isDateOnly ? time + 24 * 60 * 60 * 1000 - 1 : time;
-}
-
-export function filterEvents(summaries, { q, city, from, to, maxPriceCents, onlyAvailable } = {}) {
-  const text = q?.trim().toLowerCase();
-  const wantedCity = city?.trim().toLowerCase();
-  const fromTime = from ? parseDate(from, 'from') : undefined;
-  const toTime = to ? parseDate(to, 'to', { endOfDay: true }) : undefined;
-
-  if (maxPriceCents !== undefined && (!Number.isInteger(maxPriceCents) || maxPriceCents < 0)) {
-    throw new DomainError('VALIDATION', 'maxPriceCents must be a whole number of cents');
-  }
-
-  return summaries.filter((event) => {
-    if (text && !`${event.title} ${event.venue}`.toLowerCase().includes(text)) return false;
-    if (wantedCity && event.city.toLowerCase() !== wantedCity) return false;
-
-    const startsAt = new Date(event.startsAt).getTime();
-    if (fromTime !== undefined && startsAt < fromTime) return false;
-    if (toTime !== undefined && startsAt > toTime) return false;
-
-    if (maxPriceCents !== undefined && (event.minPriceCents === null || event.minPriceCents > maxPriceCents)) {
-      return false;
+// Validate date strings.
+function validateDate(value, fieldName) {
+    if (typeof value !== "string") {
+        throw new DomainError(
+            `${fieldName} must be a valid date.`,
+            "VALIDATION"
+        );
     }
-    if (onlyAvailable && event.seatsLeft <= 0) return false;
-    return true;
-  });
+
+    // Accept YYYY-MM-DD or ISO date-time strings.
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/;
+    const dateTime =
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$/;
+
+    const match = dateOnly.exec(value);
+
+    if (!match && !dateTime.test(value)) {
+        throw new DomainError(
+            `${fieldName} must be a valid ISO date.`,
+            "VALIDATION"
+        );
+    }
+
+    if (match) {
+        const year = Number(match[1]);
+        const month = Number(match[2]);
+        const day = Number(match[3]);
+
+        const parsed = new Date(Date.UTC(year, month - 1, day));
+
+        if (
+            parsed.getUTCFullYear() !== year ||
+            parsed.getUTCMonth() !== month - 1 ||
+            parsed.getUTCDate() !== day
+        ) {
+            throw new DomainError(
+                `${fieldName} is not a valid calendar date.`,
+                "VALIDATION"
+            );
+        }
+    } else if (Number.isNaN(Date.parse(value))) {
+        throw new DomainError(
+            `${fieldName} is not a valid date.`,
+            "VALIDATION"
+        );
+    }
+
+    return value;
 }
 
-const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// Convert date values into timestamps.
+function getTimestamp(value, isEndDate = false) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return Date.parse(
+            `${value}T${isEndDate ? "23:59:59.999" : "00:00:00.000"}Z`
+        );
+    }
 
-// Tie-breaker so the order is always the same, even when the main keys are equal.
-const byTitleThenId = (a, b) =>
-  compareText(a.title.toLowerCase(), b.title.toLowerCase()) || compareText(a.id, b.id);
-
-const SORTERS = {
-  // ISO date strings sort correctly as plain text.
-  date: (a, b) => compareText(a.startsAt, b.startsAt) || byTitleThenId(a, b),
-  // Events with no tiers have no price: put them last.
-  price: (a, b) => {
-    const priceA = a.minPriceCents ?? Infinity;
-    const priceB = b.minPriceCents ?? Infinity;
-    return (priceA === priceB ? 0 : priceA < priceB ? -1 : 1) || byTitleThenId(a, b);
-  },
-  // Most seats left first.
-  availability: (a, b) => b.seatsLeft - a.seatsLeft || byTitleThenId(a, b),
-};
-
-export const SORT_OPTIONS = Object.keys(SORTERS);
-
-export function sortEvents(summaries, sortBy = 'date') {
-  if (!Object.hasOwn(SORTERS, sortBy)) {
-    throw new DomainError('VALIDATION', `sort must be one of: ${SORT_OPTIONS.join(', ')}`);
-  }
-  return mergeSort(summaries, SORTERS[sortBy]);
+    return Date.parse(value);
 }
 
-export function searchEvents(summaries, criteria = {}, sortBy = 'date') {
-  return sortEvents(filterEvents(summaries, criteria), sortBy);
+// Filter events using search criteria.
+export function filterEvents(
+    summaries,
+    {
+        q,
+        city,
+        from,
+        to,
+        maxPriceCents,
+        onlyAvailable
+    } = {}
+) {
+    if (!Array.isArray(summaries)) {
+        throw new DomainError(
+            "Event summaries must be an array.",
+            "VALIDATION"
+        );
+    }
+
+    if (q !== undefined && typeof q !== "string") {
+        throw new DomainError(
+            "Search query must be text.",
+            "VALIDATION"
+        );
+    }
+
+    if (city !== undefined && typeof city !== "string") {
+        throw new DomainError(
+            "City must be text.",
+            "VALIDATION"
+        );
+    }
+
+    if (
+        maxPriceCents !== undefined &&
+        (!Number.isSafeInteger(maxPriceCents) || maxPriceCents < 0)
+    ) {
+        throw new DomainError(
+            "Maximum price must be a non-negative whole number.",
+            "VALIDATION"
+        );
+    }
+
+    if (
+        onlyAvailable !== undefined &&
+        typeof onlyAvailable !== "boolean"
+    ) {
+        throw new DomainError(
+            "onlyAvailable must be true or false.",
+            "VALIDATION"
+        );
+    }
+
+    if (from !== undefined) {
+        validateDate(from, "Start date");
+    }
+
+    if (to !== undefined) {
+        validateDate(to, "End date");
+    }
+
+    const fromTimestamp =
+        from !== undefined ? getTimestamp(from) : null;
+
+    const toTimestamp =
+        to !== undefined ? getTimestamp(to, true) : null;
+
+    if (
+        fromTimestamp !== null &&
+        toTimestamp !== null &&
+        fromTimestamp > toTimestamp
+    ) {
+        throw new DomainError(
+            "Start date cannot be after end date.",
+            "VALIDATION"
+        );
+    }
+
+    const query = q?.trim().toLowerCase();
+    const selectedCity = city?.trim().toLowerCase();
+
+    return summaries.filter((event) => {
+        // Search title or venue.
+        if (
+            query &&
+            !event.title.toLowerCase().includes(query) &&
+            !event.venue.toLowerCase().includes(query)
+        ) {
+            return false;
+        }
+
+        // Filter by city.
+        if (
+            selectedCity &&
+            event.city.toLowerCase() !== selectedCity
+        ) {
+            return false;
+        }
+
+        // Filter by date.
+        if (from !== undefined || to !== undefined) {
+            const eventTimestamp = getTimestamp(event.date);
+
+            if (
+                fromTimestamp !== null &&
+                eventTimestamp < fromTimestamp
+            ) {
+                return false;
+            }
+
+            if (
+                toTimestamp !== null &&
+                eventTimestamp > toTimestamp
+            ) {
+                return false;
+            }
+        }
+
+        // Filter by maximum ticket price.
+        if (maxPriceCents !== undefined) {
+            if (
+                event.cheapestTierPriceCents === null ||
+                event.cheapestTierPriceCents === undefined ||
+                event.cheapestTierPriceCents > maxPriceCents
+            ) {
+                return false;
+            }
+        }
+
+        // Exclude events with no available tickets.
+        if (
+            onlyAvailable === true &&
+            event.availableTickets <= 0
+        ) {
+            return false;
+        }
+
+        return true;
+    });
+}
+
+// Sort events.
+export function sortEvents(summaries, sortBy = "date") {
+    if (!Array.isArray(summaries)) {
+        throw new DomainError(
+            "Event summaries must be an array.",
+            "VALIDATION"
+        );
+    }
+
+    const validSortOptions = [
+        "date",
+        "price",
+        "availability"
+    ];
+
+    if (!validSortOptions.includes(sortBy)) {
+        throw new DomainError(
+            `Unknown sorting option: ${sortBy}`,
+            "VALIDATION"
+        );
+    }
+
+    function compareTitles(a, b) {
+        const titleComparison = a.title.localeCompare(
+            b.title,
+            undefined,
+            { sensitivity: "base" }
+        );
+
+        if (titleComparison !== 0) {
+            return titleComparison;
+        }
+
+        return a.id.localeCompare(b.id);
+    }
+
+    function compareEvents(a, b) {
+        let result = 0;
+
+        if (sortBy === "date") {
+            result = a.date.localeCompare(b.date);
+        }
+
+        if (sortBy === "price") {
+            const priceA = a.cheapestTierPriceCents;
+            const priceB = b.cheapestTierPriceCents;
+
+            if (priceA === null || priceA === undefined) {
+                result =
+                    priceB === null || priceB === undefined ? 0 : 1;
+            } else if (priceB === null || priceB === undefined) {
+                result = -1;
+            } else {
+                result = priceA - priceB;
+            }
+        }
+
+        if (sortBy === "availability") {
+            result = b.availableTickets - a.availableTickets;
+        }
+
+        // Break ties by title, then ID.
+        if (result === 0) {
+            result = compareTitles(a, b);
+        }
+
+        return result;
+    }
+
+    return mergeSort(summaries, compareEvents);
+}
+
+// Filter first, then sort.
+export function searchEvents(
+    summaries,
+    criteria = {},
+    sortBy = "date"
+) {
+    const filteredEvents = filterEvents(
+        summaries,
+        criteria
+    );
+
+    return sortEvents(filteredEvents, sortBy);
 }

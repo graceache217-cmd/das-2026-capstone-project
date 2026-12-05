@@ -1,158 +1,226 @@
-import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { DomainError } from '../domain/errors.js';
-import { Router } from './router.js';
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promises as fs } from "node:fs";
+import { Router } from "./router.js";
+import { createMemoryRepository } from "../repositories/memory.js";
+import { createEventService } from "../services/eventService.js";
+import { createBookingService } from "../services/bookingService.js";
+import { createMockPaymentGateway } from "../lib/mockPaymentGateway.js";
+import { createWaitlistService } from "../services/waitlistService.js";
+import { createSeatService } from "../services/seatService.js";
+import { registerApiRoutes } from "../routes/apiRoutes.js";
+import { DomainError } from "../errors.js";
+import { createAuthService } from "../services/authService.js";
+import { registerAuthRoutes } from "../routes/auth.js";
+import {createMaintenanceJob} from "../jobs/maintenance.js";
 
-const DEFAULT_PUBLIC_DIRECTORY = fileURLToPath(new URL('../../public/', import.meta.url));
+
+const DEFAULT_PUBLIC_DIR = fileURLToPath(
+    new URL("../../public/", import.meta.url)
+);
+
 const CONTENT_TYPES = {
-  '.css': 'text/css; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.webp': 'image/webp',
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8"
 };
 
-// The one place where an error code becomes an HTTP status.
-// Any DomainError code not listed here is a 400.
-const STATUS_BY_CODE = {
-  VALIDATION: 400,
-  INVALID_JSON: 400,
-  INVALID_PATH: 400,
-  UNAUTHENTICATED: 401,
-  INVALID_CREDENTIALS: 401,
-  PAYMENT_DECLINED: 402,
-  FORBIDDEN: 403,
-  NOT_FOUND: 404,
-  EMAIL_TAKEN: 409,
-  SOLD_OUT: 409,
-  INVALID_STATE: 409,
-  INVALID_TRANSITION: 409,
-};
-
-function sendJson(response, status, body) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify(body));
-}
-
-function sendError(response, status, code, message) {
-  sendJson(response, status, { error: { code, message } });
+function sendJson(response, statusCode, payload) {
+    response.writeHead(statusCode, {
+        "Content-Type": "application/json; charset=utf-8"
+    });
+    response.end(JSON.stringify(payload));
 }
 
 async function readJsonBody(request) {
-  const contentType = request.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
-  if (contentType !== 'application/json') return undefined;
-
-  let text = '';
-  for await (const chunk of request) text += chunk;
-  if (!text) return undefined;
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new DomainError('INVALID_JSON', 'Request body must contain valid JSON');
-  }
-}
-
-async function servePublicFile(response, pathname, publicDirectory, method) {
-  let decodedPath;
-  try {
-    decodedPath = decodeURIComponent(pathname);
-  } catch {
-    sendError(response, 400, 'INVALID_PATH', 'The request path is invalid');
-    return;
-  }
-
-  const root = resolve(publicDirectory);
-  // "/" is index.html, and a path with no extension is an .html page: /docs -> docs.html.
-  const filePath = decodedPath === '/' ? '/index.html' : extname(decodedPath) ? decodedPath : `${decodedPath}.html`;
-  const requestedPath = resolve(root, `.${filePath}`);
-  const relativePath = relative(root, requestedPath);
-  if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith(`..${sep}`)) {
-    sendError(response, 404, 'NOT_FOUND', 'File not found');
-    return;
-  }
-
-  try {
-    const [realRoot, realFile] = await Promise.all([realpath(root), realpath(requestedPath)]);
-    const actualRelativePath = relative(realRoot, realFile);
-    if (
-      isAbsolute(actualRelativePath) ||
-      actualRelativePath === '..' ||
-      actualRelativePath.startsWith(`..${sep}`)
-    ) {
-      sendError(response, 404, 'NOT_FOUND', 'File not found');
-      return;
+    if (!request.headers["content-type"]?.includes("application/json")) {
+        return undefined;
     }
 
-    const fileStats = await stat(realFile);
-    if (!fileStats.isFile()) {
-      sendError(response, 404, 'NOT_FOUND', 'File not found');
-      return;
+    let raw = "";
+    for await (const chunk of request) {
+        raw += chunk;
+        if (raw.length > 1_000_000) {
+            const error = new Error("Request body is too large.");
+            error.statusCode = 413;
+            error.code = "PAYLOAD_TOO_LARGE";
+            throw error;
+        }
     }
-    response.writeHead(200, {
-      'content-length': fileStats.size,
-      'content-type': CONTENT_TYPES[extname(realFile).toLowerCase()] ?? 'application/octet-stream',
-    });
-    if (method === 'HEAD') {
-      response.end();
-      return;
-    }
-    const stream = createReadStream(realFile);
-    stream.on('error', () => {
-      if (response.headersSent) response.destroy();
-      else sendError(response, 500, 'INTERNAL_ERROR', 'An unexpected error occurred');
-    });
-    stream.pipe(response);
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-      sendError(response, 404, 'NOT_FOUND', 'File not found');
-      return;
-    }
-    throw error;
-  }
-}
 
-export function createAppServer({ router = new Router(), publicDirectory = DEFAULT_PUBLIC_DIRECTORY } = {}) {
-  if (!router.match('GET', '/health')) {
-    router.get('/health', () => ({ status: 200, body: { status: 'ok' } }));
-  }
+    if (raw.trim() === "") return undefined;
 
-  return createServer(async (request, response) => {
     try {
-      const url = new URL(request.url, 'http://localhost');
-      const route = router.match(request.method ?? 'GET', url.pathname);
-      const body = await readJsonBody(request);
-
-      if (route) {
-        const query = Object.fromEntries(url.searchParams);
-        const result = await route.handler({ request, params: route.params, query, body });
-        sendJson(response, result?.status ?? 200, result?.body ?? result ?? null);
-      } else if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-        sendError(response, 404, 'NOT_FOUND', 'API route not found');
-      } else if (request.method === 'GET' || request.method === 'HEAD') {
-        await servePublicFile(response, url.pathname, publicDirectory, request.method);
-      } else {
-        sendError(response, 404, 'NOT_FOUND', 'Route not found');
-      }
-    } catch (error) {
-      if (response.headersSent) {
-        response.destroy(error);
-        return;
-      }
-      if (error instanceof DomainError) {
-        sendError(response, STATUS_BY_CODE[error.code] ?? 400, error.code, error.message);
-        return;
-      }
-      sendError(response, 500, 'INTERNAL_ERROR', 'An unexpected error occurred');
+        return JSON.parse(raw);
+    } catch {
+        const error = new Error("Request body contains invalid JSON.");
+        error.statusCode = 400;
+        error.code = "BAD_JSON";
+        throw error;
     }
-  });
+}
+
+async function serveStatic(response, pathname, publicDir) {
+    let requestedPath;
+
+    try {
+        requestedPath = decodeURIComponent(pathname);
+    } catch {
+        sendJson(response, 400, {
+            error: { code: "BAD_PATH", message: "The requested path is invalid." }
+        });
+        return;
+    }
+
+    const relativePath = requestedPath === "/" ?
+        "index.html" : requestedPath.replace(/^\/+/, "");
+    const candidate = path.resolve(publicDir, relativePath);
+    const rootPrefix = publicDir.endsWith(path.sep) ? publicDir : publicDir + path.sep;
+
+    if (candidate !== publicDir && !candidate.startsWith(rootPrefix)) {
+        sendJson(response, 403, {
+            error: { code: "FORBIDDEN", message: "The requested path is not allowed." }
+        });
+        return;
+    }
+
+    try {
+        const realRoot = await fs.realpath(publicDir);
+        const realFile = await fs.realpath(candidate);
+        if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) {
+            sendJson(response, 403, {
+                error: { code: "FORBIDDEN", message: "The requested path is not allowed." }
+            });
+            return;
+        }
+
+        const fileInfo = await fs.stat(realFile);
+        if (!fileInfo.isFile()) throw new Error("Not a file.");
+
+        const contents = await fs.readFile(realFile);
+        response.writeHead(200, {
+            "Content-Type": CONTENT_TYPES[path.extname(realFile).toLowerCase()] ??
+                "application/octet-stream"
+        });
+        response.end(contents);
+    } catch {
+        sendJson(response, 404, {
+            error: { code: "NOT_FOUND", message: "The requested resource was not found." }
+        });
+    }
+}
+
+function statusForError(error) {
+    if (error.statusCode) return error.statusCode;
+    if (!(error instanceof DomainError)) return 500;
+    const statuses = {
+        VALIDATION: 400,
+        BAD_JSON: 400,
+        PAYLOAD_TOO_LARGE: 413,
+        UNAUTHENTICATED: 401,
+        INVALID_CREDENTIALS: 401,
+        EMAIL_TAKEN: 409,
+        FORBIDDEN: 403,
+        NOT_FOUND: 404,
+        SOLD_OUT: 409,
+        INVALID_STATE: 409,
+        INVALID_TRANSITION: 409,
+        PAYMENT_DECLINED: 409,
+        DUPLICATE_TIER: 409,
+        REFERENCE_COLLISION: 409
+    };
+    return statuses[error.code] ?? 400;
+}
+
+export function createApp({
+    publicDir = DEFAULT_PUBLIC_DIR,
+    repository = createMemoryRepository(),
+    paymentGateway = createMockPaymentGateway()
+} = {}) {
+    const router = new Router();
+    const eventService = createEventService(repository);
+    const bookingService = createBookingService(repository, paymentGateway);
+    const waitlistService = createWaitlistService(repository, bookingService);
+    const seatService = createSeatService(repository, waitlistService);
+
+bookingService.setSeatService(seatService);
+
+const maintenanceJob = createMaintenanceJob(
+    repository,
+    seatService,
+    waitlistService
+);
+
+const authService = createAuthService(repository);   
+    
+
+    router.get("/health", () => ({ status: "ok" }));
+    registerApiRoutes(router, { eventService, bookingService, waitlistService });
+    registerAuthRoutes(router, { authService });
+
+    const server = http.createServer(async (request, response) => {
+        try {
+            const url = new URL(request.url, "http://localhost");
+            request.body = await readJsonBody(request);
+
+            const route = router.match(request.method, url.pathname);
+            if (route) {
+                const result = await route.handler({
+                    request,
+                    params: route.params,
+                    url
+                });
+                if (result && Number.isInteger(result.statusCode) && "body" in result) {
+                    sendJson(response, result.statusCode, result.body);
+                } else {
+                    sendJson(response, 200, result ?? {});
+                }
+                return;
+            }
+
+            if (url.pathname.startsWith("/api/") || url.pathname === "/api") {
+                sendJson(response, 404, {
+                    error: { code: "NOT_FOUND", message: "API route not found." }
+                });
+                return;
+            }
+
+            if (request.method !== "GET" && request.method !== "HEAD") {
+                sendJson(response, 404, {
+                    error: { code: "NOT_FOUND", message: "Route not found." }
+                });
+                return;
+            }
+
+            await serveStatic(response, url.pathname, path.resolve(publicDir));
+        } catch (error) {     
+            console.error("SERVER ERROR:", error);       
+            const statusCode = statusForError(error);
+            const code = error.code ?? "INTERNAL_ERROR";
+            const message = statusCode >= 500 ?
+                "An unexpected server error occurred." : error.message;
+
+            sendJson(response, statusCode, {
+                error: { code, message }
+            });
+        }
+    });
+    
+    const maintenanceTimer = setInterval(() => {
+        maintenanceJob.run().catch(error => {
+            console.error("MAINTENANCE ERROR:", error);
+        });
+    }, 60 * 1000);
+
+    maintenanceTimer.unref();
+
+    return server;
+
 }

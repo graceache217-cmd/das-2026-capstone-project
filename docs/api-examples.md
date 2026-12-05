@@ -1,161 +1,93 @@
-# API examples (Build 4)
+# Build 4 API examples
 
-Every call the API supports, with `curl`, in the order you would use them:
-create, publish, book, pay. Start the server first:
-
-```bash
-npm start          # listens on http://localhost:3000
-```
-
-The full reference, where you can also try each call, is at http://localhost:3000/docs.
-
-Since Build 5 the data is stored in SQLite (`data/ticketing.db`), so it survives
-a restart. Run `npm run seed` once for a few sample events, or delete the
-`data/` folder to start empty. Ids and booking references are new for every
-event and booking: copy them from each response into the variables below.
-
-Until Build 7 adds login, the caller says who they are with the `x-user-id`
-header. Calls that change data need it.
-
-## Errors
-
-Every error has the same shape:
-
-```json
-{ "error": { "code": "SOLD_OUT", "message": "Only 1 ticket(s) left in General" } }
-```
-
-| Code | Status | When |
-|---|---|---|
-| `VALIDATION`, `INVALID_JSON` | 400 | The input is missing or wrong |
-| `UNAUTHENTICATED` | 401 | No `x-user-id` header |
-| `PAYMENT_DECLINED` | 402 | The mock card was declined. The booking stays pending |
-| `FORBIDDEN` | 403 | Not your event or not your booking |
-| `NOT_FOUND` | 404 | No such event, tier, booking or route |
-| `SOLD_OUT`, `INVALID_STATE`, `INVALID_TRANSITION` | 409 | The request clashes with the current state |
-
-## 1. Create an event (organizer)
+Start the server in one terminal:
 
 ```bash
-curl -s -X POST http://localhost:3000/api/events \
-  -H 'content-type: application/json' -H 'x-user-id: org-1' \
-  -d '{"title":"Lagos Tech Meetup","city":"Lagos","venue":"Landmark Centre","startsAt":"2026-12-05T17:00:00Z"}'
+npm start
 ```
 
-`201` with the new draft event. Copy its id:
+The examples use `http://localhost:3000`. The temporary user identity is sent
+with `x-user-id`; Build 7 will replace this with real authentication.
+
+## 1. Create an event
 
 ```bash
-EVENT_ID=paste-the-id-here
+curl -X POST http://localhost:3000/api/events \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: organizer-1" \
+  -d '{"title":"Akure Jazz Night","city":"Akure","venue":"Civic Centre","date":"2026-12-05"}'
 ```
 
-## 2. Add a ticket tier (organizer)
+Copy the returned event `id` for the next calls.
 
-`priceCents` is whole cents (or kobo): 500000 is 5,000.00.
+## 2. Add a ticket tier
 
 ```bash
-curl -s -X POST http://localhost:3000/api/events/$EVENT_ID/tiers \
-  -H 'content-type: application/json' -H 'x-user-id: org-1' \
-  -d '{"name":"General","priceCents":500000,"capacity":100}'
+curl -X POST http://localhost:3000/api/events/EVENT_ID/tiers \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: organizer-1" \
+  -d '{"name":"General","priceCents":250000,"capacity":100}'
 ```
 
-`201` with the tier, `sold: 0` and `seatsLeft: 100`. Copy its id:
+Copy the returned tier `id`.
+
+## 3. Publish the event
 
 ```bash
-TIER_ID=paste-the-id-here
+curl -X POST http://localhost:3000/api/events/EVENT_ID/publish \
+  -H "x-user-id: organizer-1"
 ```
 
-## 3. Publish the event (organizer)
+## 4. Search published events
 
 ```bash
-curl -s -X POST http://localhost:3000/api/events/$EVENT_ID/publish -H 'x-user-id: org-1'
+curl "http://localhost:3000/api/events?q=jazz&city=Akure&sortBy=price&onlyAvailable=true"
 ```
 
-`200` with `"status":"published"`. An event with no tiers gets `409 INVALID_STATE`.
-
-To take it off the public list again:
+## 5. Book tickets
 
 ```bash
-curl -s -X POST http://localhost:3000/api/events/$EVENT_ID/unpublish -H 'x-user-id: org-1'
+curl -X POST http://localhost:3000/api/bookings \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: attendee-1" \
+  -d '{"eventId":"EVENT_ID","tierId":"TIER_ID","customerName":"Grace","quantity":2}'
 ```
 
-(Publish it again before you carry on.)
+Copy the returned booking `reference`.
 
-## 4. Search published events (anyone)
+## 6. Pay for the booking
 
-All query parameters are optional: `q` (title or venue), `city`, `from`, `to`
-(a date-only `to` includes the whole day), `maxPriceCents`, `onlyAvailable=true`,
-and `sort` = `date` (default), `price` or `availability`.
+Successful mock payment:
 
 ```bash
-curl -s 'http://localhost:3000/api/events?city=lagos&maxPriceCents=600000&sort=price'
+curl -X POST http://localhost:3000/api/bookings/BOOKING_REFERENCE/pay \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: attendee-1" \
+  -d '{"decline":false}'
 ```
 
-`200` with `{"events":[...]}`. Drafts are never listed.
-
-## 5. View one event (anyone)
+To simulate a declined payment (the booking remains pending and can be retried):
 
 ```bash
-curl -s http://localhost:3000/api/events/$EVENT_ID
+curl -X POST http://localhost:3000/api/bookings/BOOKING_REFERENCE/pay \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: attendee-1" \
+  -d '{"decline":true}'
 ```
 
-`200` with the event and its tiers, including `seatsLeft` for each.
-
-## 6. Book tickets (attendee)
+## 7. Cancel an unpaid booking
 
 ```bash
-curl -s -X POST http://localhost:3000/api/bookings \
-  -H 'content-type: application/json' -H 'x-user-id: ada' \
-  -d "{\"tierId\":\"$TIER_ID\",\"quantity\":2}"
+curl -X POST http://localhost:3000/api/bookings/BOOKING_REFERENCE/cancel \
+  -H "x-user-id: attendee-1"
 ```
 
-`201` with a `pending` booking, its `amountCents` and its `reference`. Copy the reference:
+Only the booking owner can pay for or cancel their booking. The mock payment
+endpoint accepts a decline flag, not a card number.
+
+## 8. Unpublish an event
 
 ```bash
-REF=paste-the-reference-here
-```
-
-## 7. View a booking (the attendee who made it)
-
-```bash
-curl -s http://localhost:3000/api/bookings/$REF -H 'x-user-id: ada'
-```
-
-## 8. Pay for a booking (the attendee who made it)
-
-The mock gateway never sees a card number. It takes a payment token instead:
-`tok_success` pays, `tok_declined` is declined.
-
-A declined card (`402 PAYMENT_DECLINED`, the booking stays pending):
-
-```bash
-curl -s -X POST http://localhost:3000/api/bookings/$REF/pay \
-  -H 'content-type: application/json' -H 'x-user-id: ada' \
-  -d '{"paymentToken":"tok_declined"}'
-```
-
-A valid card (`200`, `"status":"paid"`):
-
-```bash
-curl -s -X POST http://localhost:3000/api/bookings/$REF/pay \
-  -H 'content-type: application/json' -H 'x-user-id: ada' \
-  -d '{"paymentToken":"tok_success"}'
-```
-
-Paying again gets `409 INVALID_TRANSITION`, and the card is not charged a second time.
-
-## 9. Cancel an unpaid booking (the attendee who made it)
-
-Make a second booking (step 6) and cancel it. Its seats go back to the tier.
-
-```bash
-curl -s -X POST http://localhost:3000/api/bookings/$REF/cancel -H 'x-user-id: ada'
-```
-
-`200` with `"status":"cancelled"`. A paid booking gets `409 INVALID_STATE`:
-cancelling paid bookings means refunds, which arrive in Build 8.
-
-## Health check
-
-```bash
-curl -s http://localhost:3000/health
+curl -X POST http://localhost:3000/api/events/EVENT_ID/unpublish \
+  -H "x-user-id: organizer-1"
 ```

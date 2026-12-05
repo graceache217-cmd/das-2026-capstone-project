@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Login / Sign Up</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <header>
+        <h1>Welcome to Event Ticketing</h1>
+        <a href="index.html">Back to Events</a>
+    </header>
+
+    <main>
+        <section>
+            <h2>Create an account</h2>
+
+            <form id="signup-form">
+                <label for="signup-name">Name</label>
+                <input id="signup-name" name="name" type="text" required>
+
+                <label for="signup-email">Email</label>
+                <input id="signup-email" name="email" type="email" required>
+
+                <label for="signup-password">Password (at least 8 characters)</label>
+                <input id="signup-password" name="password" type="password" minlength="8" required>
+
+                <label for="signup-role">Account type</label>
+                <select id="signup-role" name="role">
+                    <option value="attendee">Attendee</option>
+                    <option value="organizer">Organizer</option>
+                </select>
+
+                <button type="submit">Sign up</button>
+            </form>
+        </section>
+
+        <section>
+            <h2>Login</h2>
+
+            <form id="login-form">
+                <label for="login-email">Email</label>
+                <input id="login-email" name="email" type="email" required>
+
+                <label for="login-password">Password</label>
+                <input id="login-password" name="password" type="password" required>
+
+                <button type="submit">Login</button>
+            </form>
+        </section>
+
+        <p id="auth-message" role="status"></p>
+    </main>
+
+    <script type="module" src="js/pages/login.js"></script>
+</body>
+</html>

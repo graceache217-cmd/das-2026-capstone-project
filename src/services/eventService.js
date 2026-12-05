@@ -1,130 +1,154 @@
-// Event rules for the API: create, add tiers, publish, unpublish, search.
-// The repository is passed in, so tests (and Build 5) can give it a different one.
+import { DomainError } from "../errors.js";
+import { newId } from "../ids.js";
+import { searchEvents } from "../domain/eventSearch.js";
 
-import { DomainError } from '../domain/errors.js';
-import { searchEvents, summarizeEvent } from '../domain/eventSearch.js';
-import { newId } from '../domain/ids.js';
-import { requireDate, requireText, requireWholeNumber } from '../domain/validation.js';
-
-export const DEFAULT_PAGE_SIZE = 20;
-export const MAX_PAGE_SIZE = 100;
-
-export function requireActor(actorId) {
-  if (typeof actorId !== 'string' || actorId.trim() === '') {
-    throw new DomainError('UNAUTHENTICATED', 'Log in first');
-  }
-  return actorId.trim();
-}
-
-function requireObject(input) {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new DomainError('VALIDATION', 'Request body must be a JSON object');
-  }
-  return input;
-}
-
-export function createEventService({ repository }) {
-  async function getEvent(eventId) {
-    const event = await repository.findEvent(eventId);
-    if (!event) throw new DomainError('NOT_FOUND', 'Event not found');
-    return event;
-  }
-
-  async function getOwnEvent(actorId, eventId) {
-    const event = await getEvent(eventId);
-    if (event.organizerId !== actorId) {
-      throw new DomainError('FORBIDDEN', 'Only the organizer of this event can change it');
+function requiredText(value, label) {
+    if (typeof value !== "string" || value.trim() === "") {
+        throw new DomainError(`${label} is required.`, "VALIDATION");
     }
-    return event;
-  }
-
-  async function withTiers(event) {
-    const tiers = await repository.listTiersForEvent(event.id);
-    return {
-      ...summarizeEvent(event, tiers),
-      organizerId: event.organizerId,
-      tiers: tiers.map((tier) => ({ ...tier, seatsLeft: tier.capacity - tier.sold })),
-    };
-  }
-
-  return {
-    async createEvent(actorId, input) {
-      const organizerId = requireActor(actorId);
-      const { title, city, venue, startsAt } = requireObject(input);
-      const event = {
-        id: newId(),
-        organizerId,
-        title: requireText(title, 'title'),
-        city: requireText(city, 'city'),
-        venue: venue === undefined ? '' : String(venue).trim(),
-        startsAt: requireDate(startsAt, 'startsAt'),
-        status: 'draft',
-      };
-      return withTiers(await repository.insertEvent(event));
-    },
-
-    async addTier(actorId, eventId, input) {
-      const organizerId = requireActor(actorId);
-      const { name, priceCents, capacity } = requireObject(input);
-      await getOwnEvent(organizerId, eventId);
-      const tier = {
-        id: newId(),
-        eventId,
-        name: requireText(name, 'name'),
-        // Money is ALWAYS whole cents.
-        priceCents: requireWholeNumber(priceCents, 'priceCents', 0),
-        capacity: requireWholeNumber(capacity, 'capacity', 1),
-        sold: 0,
-      };
-      const saved = await repository.insertTier(tier);
-      return { ...saved, seatsLeft: saved.capacity - saved.sold };
-    },
-
-    async publishEvent(actorId, eventId) {
-      const event = await getOwnEvent(requireActor(actorId), eventId);
-      const tiers = await repository.listTiersForEvent(eventId);
-      if (tiers.length === 0) {
-        throw new DomainError('INVALID_STATE', 'Add at least one ticket tier before publishing');
-      }
-      return withTiers(await repository.updateEvent({ ...event, status: 'published' }));
-    },
-
-    async unpublishEvent(actorId, eventId) {
-      const event = await getOwnEvent(requireActor(actorId), eventId);
-      return withTiers(await repository.updateEvent({ ...event, status: 'draft' }));
-    },
-
-    // Drafts are only visible to their organizer. To anyone else they do not exist.
-    async getEvent(actorId, eventId) {
-      const event = await getEvent(eventId);
-      if (event.status !== 'published' && event.organizerId !== actorId) {
-        throw new DomainError('NOT_FOUND', 'Event not found');
-      }
-      return withTiers(event);
-    },
-
-    // The organizer's own events, drafts included, for their dashboard.
-    async listOwnEvents(actorId) {
-      const events = await repository.listEventsByOrganizer(requireActor(actorId));
-      return Promise.all(events.map(withTiers));
-    },
-
-    async searchPublishedEvents(criteria = {}, sortBy = 'date') {
-      const published = (await repository.listEvents()).filter((event) => event.status === 'published');
-      const summaries = await Promise.all(
-        published.map(async (event) => summarizeEvent(event, await repository.listTiersForEvent(event.id))),
-      );
-      return searchEvents(summaries, criteria, sortBy);
-    },
-
-    // One page of the search. The caller says how many (limit) and where to start
-    // (offset). total is the number of matches before paging, so a screen can say
-    // "Showing 20 of 1,342" and know when to stop asking for more.
-    async searchPublishedEventsPage(criteria = {}, sortBy = 'date', { limit, offset } = {}) {
-      const pageSize = limit === undefined ? DEFAULT_PAGE_SIZE : Math.min(requireWholeNumber(limit, 'limit', 1), MAX_PAGE_SIZE);
-      const start = offset === undefined ? 0 : requireWholeNumber(offset, 'offset', 0);
-      const all = await this.searchPublishedEvents(criteria, sortBy);
-      return { events: all.slice(start, start + pageSize), total: all.length, limit: pageSize, offset: start };
-    },
-  };
+    return value.trim();
 }
+
+function validDate(value) {
+    const date = requiredText(value, "Event date");
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) throw new DomainError("Date must use YYYY-MM-DD format.", "VALIDATION");
+    const [year, month, day] = match.slice(1).map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+        throw new DomainError("The event date is not a valid calendar date.", "VALIDATION");
+    }
+    return date;
+}
+
+async function requireEvent(repository, eventId, organizerId) {
+    const event = await repository.getEvent(eventId);
+
+    if (!event) {
+        throw new DomainError(`Event "${eventId}" was not found.`, "NOT_FOUND");
+    }
+
+    if (organizerId && event.organizerId !== organizerId) {
+        throw new DomainError(
+            "You do not have permission to modify this event.",
+            "FORBIDDEN"
+        );
+    }
+
+    return event;
+ }
+
+ export function createEventService(repository) {
+    return {
+        async createEvent(input = {}, organizerId) {
+            const event = {
+                id: newId(),
+                title: requiredText(input.title, "Event title"),
+                city: requiredText(input.city, "City"),
+                venue: requiredText(input.venue, "Venue"),
+                date: validDate(input.date),
+                published: false,
+                organizerId: organizerId ?? null,
+                tierIds: []
+            };
+            await repository.saveEvent(event);
+            return event;
+         },
+
+         async addTier(eventId, input = {}, organizerId) {
+         const event = await requireEvent(repository, eventId, organizerId);
+            if (event.published) throw new DomainError("Cannot add ticket tiers after publishing.", "INVALID_STATE");
+            const name = requiredText(input.name, "Tier name");
+            const { priceCents, capacity } = input;
+            if (!Number.isSafeInteger(priceCents) || priceCents < 0) {
+                throw new DomainError("Ticket price must be a non-negative whole number of cents.", "VALIDATION");
+            }
+            if (!Number.isSafeInteger(capacity) || capacity <= 0) {
+                throw new DomainError("Ticket capacity must be a positive integer.", "VALIDATION");
+            }
+            const existing = await repository.listTiersByEvent(eventId);
+            if (existing.some((tier) => tier.name.toLowerCase() === name.toLowerCase())) {
+                throw new DomainError(`The event already has a "${name}" tier.`, "DUPLICATE_TIER");
+            }
+            const tier = { id: newId(), eventId, name, priceCents, capacity, available: capacity };
+            await repository.saveTier(tier);
+            event.tierIds.push(tier.id);
+            await repository.saveEvent(event);
+            return tier;
+         },
+
+         async publishEvent(eventId, organizerId) {
+          const event = await requireEvent(repository, eventId, organizerId);           
+            if (event.published) throw new DomainError("This event is already published.", "INVALID_STATE");
+            const tiers = await repository.listTiersByEvent(eventId);
+            if (tiers.length === 0) throw new DomainError("Add at least one ticket tier before publishing.", "INVALID_STATE");
+            event.published = true;
+            await repository.saveEvent(event);
+            return event;
+         },
+
+         async unpublishEvent(eventId, organizerId) {
+         const event = await requireEvent(repository, eventId, organizerId);
+            
+            if (!event.published) throw new DomainError("This event is already unpublished.", "INVALID_STATE");
+            event.published = false;
+            await repository.saveEvent(event);
+            return event;
+         },
+
+         async getEvent(eventId) {
+          const event = await repository.getEvent(eventId);
+
+          if (!event || !event.published) {
+         throw new DomainError("Event not found.", "NOT_FOUND");
+         }
+
+         const tiers = await repository.listTiersByEvent(eventId);
+
+         return {
+         ...event,
+         tiers
+         };
+         },
+
+         async listEvents(criteria = {}, sortBy = "date") {
+            const allEvents = await repository.listEvents();
+            const published = allEvents.filter((event) => event.published);
+            const summaries = await Promise.all(published.map(async (event) => {
+                const tiers = await repository.listTiersByEvent(event.id);
+                return {
+                    id: event.id,
+                    title: event.title,
+                    city: event.city,
+                    venue: event.venue,
+                    date: event.date,
+                    published: event.published,
+                    tiers,
+                    cheapestTierPriceCents: tiers.length ? Math.min(...tiers.map((tier) => tier.priceCents)) : null,
+                    availableTickets: tiers.reduce((total, tier) => total + tier.available, 0)
+                };
+            }));
+            return searchEvents(summaries, criteria, sortBy);
+        },
+
+        async listOrganizerEvents(organizerId) {
+          const allEvents = await repository.listEvents();
+
+            const ownEvents = allEvents.filter(
+          event => event.organizerId === organizerId
+         );
+
+         return Promise.all(ownEvents.map(async (event) => {
+           const tiers = await repository.listTiersByEvent(event.id);
+
+          return {
+            ...event,
+            tiers
+          };
+         }));
+        },
+
+     
+    };
+}
+

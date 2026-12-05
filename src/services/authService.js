@@ -1,73 +1,135 @@
-// Build 9: sign up, log in, and say who you are.
-// Passwords are hashed with scrypt and never returned. The token carries the
-// user's id and role, signed with the server's secret.
+import { DomainError } from "../errors.js";
+import { newId } from "../ids.js";
+import { hashPassword, verifyPassword } from "../lib/password.js";
+import { signToken } from "../lib/token.js";
 
-import { DomainError } from '../domain/errors.js';
-import { newId } from '../domain/ids.js';
-import { requireText } from '../domain/validation.js';
-import { hashPassword, verifyPassword } from '../lib/password.js';
-import { signToken } from '../lib/token.js';
+const ALLOWED_ROLES = ["attendee", "organizer", "staff"];
 
-export const ROLES = ['attendee', 'organizer', 'staff'];
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function publicUser(user) {
+    return {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        createdAt: user.createdAt
+    };
+}
 
-const publicUser = ({ id, name, email, role }) => ({ id, name, email, role });
+function normalizeEmail(email) {
+    if (typeof email !== "string") {
+        throw new DomainError("A valid email address is required.");
+    }
 
-export function createAuthService({ repository, authSecret, now = Date.now, tokenLifetimeSeconds = 8 * 60 * 60 }) {
-  const issue = (user) => ({
-    token: signToken({ sub: user.id, role: user.role }, authSecret, { expiresInSeconds: tokenLifetimeSeconds, now }),
-    user: publicUser(user),
-  });
+    const normalized = email.trim().toLowerCase();
 
-  // Used to spend the same time on an unknown email as on a wrong password.
-  let dummyHash;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+        throw new DomainError("A valid email address is required.");
+    }
 
-  return {
-    async signup(input) {
-      if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-        throw new DomainError('VALIDATION', 'Request body must be a JSON object');
-      }
-      const name = requireText(input.name, 'name');
-      const email = requireText(input.email, 'email').toLowerCase();
-      if (email.length > 254 || !EMAIL.test(email)) throw new DomainError('VALIDATION', 'email must be a valid address');
-      const { password } = input;
-      if (typeof password !== 'string' || password.length < 8 || password.length > 200) {
-        throw new DomainError('VALIDATION', 'password must be 8 to 200 characters');
-      }
-      const role = input.role ?? 'attendee';
-      if (!ROLES.includes(role)) throw new DomainError('VALIDATION', `role must be one of ${ROLES.join(', ')}`);
+    return normalized;
+}
 
-      if (await repository.findUserByEmail(email)) throw new DomainError('EMAIL_TAKEN', 'That email is already registered');
+export function createAuthService(repository) {
+    return {
+        async signup(input = {}) {
+            const email = normalizeEmail(input.email);
 
-      const user = { id: newId(), name, email, role, passwordHash: await hashPassword(password) };
-      try {
-        await repository.insertUser(user);
-      } catch (error) {
-        // Two signups with the same email at the same moment: the UNIQUE constraint decides.
-        if (/UNIQUE/i.test(String(error.message))) throw new DomainError('EMAIL_TAKEN', 'That email is already registered');
-        throw error;
-      }
-      return issue(user);
-    },
+            if (
+                typeof input.password !== "string" ||
+                input.password.length < 8
+            ) {
+                throw new DomainError(
+                    "Password must contain at least 8 characters."
+                );
+            }
 
-    async login(input) {
-      const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
-      const password = typeof input?.password === 'string' ? input.password : '';
-      const user = email ? await repository.findUserByEmail(email) : undefined;
+            const role = input.role ?? "attendee";
 
-      dummyHash ??= await hashPassword('not-a-real-password');
-      const ok = await verifyPassword(password, user?.passwordHash ?? dummyHash);
+            if (!ALLOWED_ROLES.includes(role)) {
+                throw new DomainError("The selected role is invalid.");
+            }
 
-      // The same error and message for an unknown email and a wrong password,
-      // so nobody can use the form to find out who has an account.
-      if (!user || !ok) throw new DomainError('INVALID_CREDENTIALS', 'Wrong email or password');
-      return issue(user);
-    },
+            const existingUser = await repository.getUserByEmail(email);
 
-    async me(userId) {
-      const user = await repository.findUserById(userId);
-      if (!user) throw new DomainError('UNAUTHENTICATED', 'Log in again');
-      return publicUser(user);
-    },
-  };
+            if (existingUser) {
+                throw new DomainError(
+                    "An account with this email already exists.",
+                    "EMAIL_TAKEN"
+                );
+            }
+
+            const passwordHash = await hashPassword(input.password);
+
+            const user = {
+                id: newId(),
+                name: typeof input.name === "string" &&
+                    input.name.trim()
+                    ? input.name.trim()
+                    : email.split("@")[0],
+                email,
+                passwordHash,
+                role
+            };
+
+            try {
+                await repository.saveUser(user);
+            } catch (error) {
+                if (String(error.code).includes("CONSTRAINT")) {
+                    throw new DomainError(
+                        "An account with this email already exists.",
+                        "EMAIL_TAKEN"
+                    );
+                }
+
+                throw error;
+            }
+
+            return {
+                user: publicUser(user),
+                token: signToken({
+                    sub: user.id,
+                    role: user.role
+                })
+            };
+        },
+
+        async login(input = {}) {
+            const email = normalizeEmail(input.email);
+            const password = input.password;
+
+            const user = await repository.getUserByEmail(email);
+
+            const validPassword = user
+                ? await verifyPassword(password, user.passwordHash)
+                : false;
+
+            if (!validPassword) {
+                throw new DomainError(
+                    "Email or password is incorrect.",
+                    "INVALID_CREDENTIALS"
+                );
+            }
+
+            return {
+                user: publicUser(user),
+                token: signToken({
+                    sub: user.id,
+                    role: user.role
+                })
+            };
+        },
+
+        async getMe(userId) {
+            const user = await repository.getUser(userId);
+
+            if (!user) {
+                throw new DomainError(
+                    "User account was not found.",
+                    "UNAUTHENTICATED"
+                );
+            }
+
+            return publicUser(user);
+        }
+    };
 }

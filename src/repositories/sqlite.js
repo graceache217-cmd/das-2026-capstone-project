@@ -1,222 +1,547 @@
-// Build 5: the same repository as memory.js, stored in SQLite.
-// It only reads and writes. Every rule lives in the services (and the
-// constraints in src/db/schema.sql).
-//
-// Every query uses ? placeholders, so a value can never be read as SQL.
-// The statements are prepared once, when the repository is created.
+import {createDatabase} from "../db/connection.js";
 
-import { openDatabase } from '../db/connection.js';
-
-// Rows use snake_case columns; the rest of the app uses camelCase objects.
-// Empty optional columns (NULL) are left out, the same as in memory.js.
-function withoutNulls(record) {
-  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null));
+function copyRecord(record) {
+    return record ? { ...record } : null;
 }
 
-const toUser = (row) =>
-  row && {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    role: row.role,
-    passwordHash: row.password_hash,
-  };
+function toEvent(row) {
+    if (!row) return null;
 
-const toEvent = (row) =>
-  row && {
-    id: row.id,
-    organizerId: row.organizer_id,
-    title: row.title,
-    city: row.city,
-    venue: row.venue,
-    startsAt: row.starts_at,
-    status: row.status,
-  };
+    return {
+        id: row.id,
+        title: row.title,
+        city: row.city,
+        venue: row.venue,
+        date: row.date,
+        organizerId: row.organizer_id ?? null,
+        published: Boolean(row.published),
+        tierIds: JSON.parse(row.tier_ids)
+    };
+}
 
-const toTier = (row) =>
-  row && {
-    id: row.id,
-    eventId: row.event_id,
-    name: row.name,
-    priceCents: row.price_cents,
-    capacity: row.capacity,
-    sold: row.sold,
-  };
+function toTier(row) {
+    if (!row) return null;
 
-const toBooking = (row) =>
-  row &&
-  withoutNulls({
-    id: row.id,
-    reference: row.reference,
-    userId: row.user_id,
-    eventId: row.event_id,
-    tierId: row.tier_id,
-    quantity: row.quantity,
-    amountCents: row.amount_cents,
-    status: row.status,
-    chargeId: row.charge_id,
-    createdAt: row.created_at,
-    paidAt: row.paid_at,
-    cancelledAt: row.cancelled_at,
-  });
+    return {
+        id: row.id,
+        eventId: row.event_id,
+        name: row.name,
+        priceCents: row.price_cents,
+        capacity: row.capacity,
+        available: row.capacity - row.sold
+    };
+}
 
-export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
-  const sql = {
-    ensureUser: db.prepare('INSERT OR IGNORE INTO users (id) VALUES (?)'),
-    insertUser: db.prepare(
-      'INSERT INTO users (id, name, email, role, password_hash) VALUES (?, ?, ?, ?, ?)',
-    ),
-    findUserByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
-    findUserById: db.prepare('SELECT * FROM users WHERE id = ?'),
+function toBooking(row) {
+    if (!row) return null;
 
-    insertEvent: db.prepare(
-      `INSERT INTO events (id, organizer_id, title, city, venue, starts_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    findEvent: db.prepare('SELECT * FROM events WHERE id = ?'),
-    updateEvent: db.prepare(
-      `UPDATE events SET title = ?, city = ?, venue = ?, starts_at = ?, status = ?
-       WHERE id = ?`,
-    ),
-    listEvents: db.prepare('SELECT * FROM events ORDER BY rowid'),
-    listEventsByOrganizer: db.prepare('SELECT * FROM events WHERE organizer_id = ? ORDER BY rowid'),
+    return {
+        id: row.id,
+        reference: row.reference,
+        userId: row.user_id,
+        eventId: row.event_id,
+        tierId: row.tier_id,
+        customerName: row.customer_name,
+        quantity: row.quantity,
+        totalPriceCents: row.total_price_cents,
+        status: row.status,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+        paidAt: row.paid_at,
+        cancelledAt: row.cancelled_at,
+        refundedAt: row.refunded_at,
+        refundAmountCents: row.refund_amount_cents
+        
+    };
+}
 
-    insertTier: db.prepare(
-      `INSERT INTO ticket_tiers (id, event_id, name, price_cents, capacity, sold)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ),
-    findTier: db.prepare('SELECT * FROM ticket_tiers WHERE id = ?'),
-    updateTier: db.prepare(
-      'UPDATE ticket_tiers SET name = ?, price_cents = ?, capacity = ?, sold = ? WHERE id = ?',
-    ),
-    listTiersForEvent: db.prepare('SELECT * FROM ticket_tiers WHERE event_id = ? ORDER BY rowid'),
+ export function createSQLiteRepository(
+    db = createDatabase()) {
 
-    // THE OVERSELLING FIX. Checking for room and taking the seats happen in one
-    // statement, so SQLite does both or neither. If two requests race for the
-    // last seat, the second one finds `sold + ? <= capacity` is false and
-    // changes no row.
-    reserveSeats: db.prepare(
-      'UPDATE ticket_tiers SET sold = sold + ? WHERE id = ? AND sold + ? <= capacity',
-    ),
-    releaseSeats: db.prepare('UPDATE ticket_tiers SET sold = sold - ? WHERE id = ? AND sold >= ?'),
+     return Object.freeze({ async getUser(id) {
+            const row = db.prepare(
+                "SELECT * FROM users WHERE id = ?"
+            ).get(id);
 
-    insertBooking: db.prepare(
-      `INSERT INTO bookings (id, reference, user_id, event_id, tier_id, quantity, amount_cents,
-                             status, charge_id, created_at, paid_at, cancelled_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ),
-    findBookingByReference: db.prepare('SELECT * FROM bookings WHERE reference = ?'),
-    listBookingsForUser: db.prepare('SELECT * FROM bookings WHERE user_id = ? ORDER BY created_at DESC, rowid DESC'),
-    updateBooking: db.prepare(
-      `UPDATE bookings SET status = ?, charge_id = ?, paid_at = ?, cancelled_at = ?
-       WHERE reference = ?`,
-    ),
-  };
+            if (!row) return null;
 
-  const findEvent = (id) => toEvent(sql.findEvent.get(id));
-  const findTier = (id) => toTier(sql.findTier.get(id));
-  const findBooking = (reference) => toBooking(sql.findBookingByReference.get(reference));
+            return {
+                id: row.id,
+                name: row.name,
+                email: row.email,
+                passwordHash: row.password_hash,
+                role: row.role,
+                createdAt: row.created_at
+            };
+        },
 
-  return {
-    async insertUser(user) {
-      sql.insertUser.run(user.id, user.name, user.email, user.role, user.passwordHash);
-      return toUser(sql.findUserById.get(user.id));
-    },
-    async findUserByEmail(email) {
-      return toUser(sql.findUserByEmail.get(email));
-    },
-    async findUserById(id) {
-      return toUser(sql.findUserById.get(id));
-    },
+        async getUserByEmail(email) {
+            const row = db.prepare(
+                "SELECT * FROM users WHERE email = ?"
+            ).get(email);
 
-    async insertEvent(event) {
-      sql.ensureUser.run(event.organizerId);
-      sql.insertEvent.run(
-        event.id,
-        event.organizerId,
-        event.title,
-        event.city,
-        event.venue,
-        event.startsAt,
-        event.status,
-      );
-      return findEvent(event.id);
-    },
-    async findEvent(id) {
-      return findEvent(id);
-    },
-    async updateEvent(event) {
-      sql.updateEvent.run(event.title, event.city, event.venue, event.startsAt, event.status, event.id);
-      return findEvent(event.id);
-    },
-    async listEvents() {
-      return sql.listEvents.all().map(toEvent);
-    },
-    async listEventsByOrganizer(organizerId) {
-      return sql.listEventsByOrganizer.all(organizerId).map(toEvent);
-    },
+            if (!row) return null;
 
-    async insertTier(tier) {
-      sql.insertTier.run(tier.id, tier.eventId, tier.name, tier.priceCents, tier.capacity, tier.sold);
-      return findTier(tier.id);
-    },
-    async findTier(id) {
-      return findTier(id);
-    },
-    async updateTier(tier) {
-      sql.updateTier.run(tier.name, tier.priceCents, tier.capacity, tier.sold, tier.id);
-      return findTier(tier.id);
-    },
-    async listTiersForEvent(eventId) {
-      return sql.listTiersForEvent.all(eventId).map(toTier);
-    },
+            return {
+                id: row.id,
+                name: row.name,
+                email: row.email,
+                passwordHash: row.password_hash,
+                role: row.role,
+                createdAt: row.created_at
+            };
+        },
 
-    // true if the seats were taken, false if there was not enough room.
-    async reserveSeats(tierId, quantity) {
-      return sql.reserveSeats.run(quantity, tierId, quantity).changes === 1;
-    },
-    // true if the seats were given back.
-    async releaseSeats(tierId, quantity) {
-      return sql.releaseSeats.run(quantity, tierId, quantity).changes === 1;
-    },
+        async saveUser(user) {
+            db.prepare(`
+                INSERT INTO users (
+                    id, name, email, password_hash, role
+                )
+                VALUES (?, ?, ?, ?, ?)
+            `).run(
+                user.id,
+                user.name,
+                user.email,
+                user.passwordHash,
+                user.role
+            );
 
-    async insertBooking(booking) {
-      sql.ensureUser.run(booking.userId);
-      sql.insertBooking.run(
-        booking.id,
-        booking.reference,
-        booking.userId,
-        booking.eventId,
-        booking.tierId,
-        booking.quantity,
-        booking.amountCents,
-        booking.status,
-        booking.chargeId ?? null,
-        booking.createdAt,
-        booking.paidAt ?? null,
-        booking.cancelledAt ?? null,
-      );
-      return findBooking(booking.reference);
-    },
-    async findBookingByReference(reference) {
-      return findBooking(reference);
-    },
-    async listBookingsForUser(userId) {
-      return sql.listBookingsForUser.all(userId).map(toBooking);
-    },
-    async updateBooking(booking) {
-      sql.updateBooking.run(
-        booking.status,
-        booking.chargeId ?? null,
-        booking.paidAt ?? null,
-        booking.cancelledAt ?? null,
-        booking.reference,
-      );
-      return findBooking(booking.reference);
-    },
+            return {
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                passwordHash: user.passwordHash,
+                role: user.role
+            };
+        },
+         async getEvent(id) {
+     const row = db.prepare(
+        "SELECT * FROM events WHERE id = ?").get(id);
 
-    close() {
-      if (db.isOpen) db.close();
-    },
-  };
+     return toEvent(row);
+        },
+     async listEvents() {
+      const rows = db.prepare("SELECT * FROM events").all();
+
+      return rows.map(toEvent);
+     },
+      async saveEvent(event) {
+      db.prepare(`
+        INSERT INTO events (
+            id, title, city, venue, date, published, tier_ids, organizer_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            city = excluded.city,
+            venue = excluded.venue,
+            date = excluded.date,
+            published = excluded.published,
+            tier_ids = excluded.tier_ids,
+            organizer_id = excluded.organizer_id`).run(
+          event.id,
+          event.title,
+          event.city,
+          event.venue,
+          event.date,
+          event.published ? 1 : 0,
+          JSON.stringify(event.tierIds),
+            event.organizerId ?? null
+         );
+
+         return toEvent(
+         db.prepare("SELECT * FROM events WHERE id = ?").get(event.id));
+         },
+         async getTier(id) {
+         const row = db.prepare(
+         "SELECT * FROM ticket_tiers WHERE id = ?").get(id);
+
+         return toTier(row);
+         },
+         async listTiersByEvent(eventId) {
+         const rows = db.prepare(
+         "SELECT * FROM ticket_tiers WHERE event_id = ?").all(eventId);
+
+         return rows.map(toTier);
+         },
+         async saveTier(tier) {
+         const sold = tier.capacity - tier.available;
+
+         db.prepare(`
+         INSERT INTO ticket_tiers (
+            id, event_id, name, price_cents, capacity, sold)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            price_cents = excluded.price_cents,
+            capacity = excluded.capacity,
+            sold = excluded.sold`).run(
+         tier.id,
+         tier.eventId,
+         tier.name,
+         tier.priceCents,
+         tier.capacity,
+         sold
+         );
+
+         return toTier(
+         db.prepare("SELECT * FROM ticket_tiers WHERE id = ?").get(tier.id));
+         },
+
+         async reserveTickets(tierId, quantity) {
+          const result = db.prepare(`
+         UPDATE ticket_tiers
+         SET sold = sold + ?
+         WHERE id = ? AND sold + ? <= capacity
+         `).run(quantity, tierId, quantity);
+
+         return result.changes === 1;
+         },
+
+         async releaseTickets(tierId, quantity) {
+         const result = db.prepare(`
+         UPDATE ticket_tiers
+         SET sold = sold - ?
+         WHERE id = ? AND sold >= ?
+         `).run(quantity, tierId, quantity);
+
+         return result.changes === 1;
+         },
+
+          async getBooking(reference) {
+         const row = db.prepare(
+         "SELECT * FROM bookings WHERE reference = ?"
+         ).get(String(reference).toUpperCase());
+
+         return toBooking(row);
+         },
+
+          async saveBooking(booking) {
+         db.prepare(`
+         INSERT INTO bookings (
+            id, reference, user_id, event_id, tier_id,
+            customer_name, quantity, total_price_cents,
+            status, created_at, expires_at, paid_at,
+            cancelled_at, refunded_at, refund_amount_cents)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(reference) DO UPDATE SET
+            status = excluded.status,
+            expires_at = excluded.expires_at,
+            paid_at = excluded.paid_at,
+            cancelled_at = excluded.cancelled_at,
+            refunded_at = excluded.refunded_at,
+            refund_amount_cents = excluded.refund_amount_cents
+         `).run(
+         booking.id,
+         booking.reference.toUpperCase(),
+         booking.userId,
+         booking.eventId,
+         booking.tierId,
+         booking.customerName,
+          booking.quantity,
+         booking.totalPriceCents,
+         booking.status,
+         booking.createdAt,
+         booking.expiresAt ?? null,
+         booking.paidAt ?? null,
+         booking.cancelledAt ?? null,
+         booking.refundedAt ?? null,
+         booking.refundAmountCents ?? null
+         );
+
+         return toBooking(
+         db.prepare("SELECT * FROM bookings WHERE reference = ?")
+            .get(booking.reference.toUpperCase())
+         );
+         },
+
+         async updateBookingIfStatus(reference, expectedStatus, updates) {
+         const key = String(reference).toUpperCase();
+
+         const current = toBooking(
+         db.prepare("SELECT * FROM bookings WHERE reference = ?")
+            .get(key)
+         );
+
+         if (!current || current.status !== expectedStatus) {
+         return null;
+         }
+
+          const updated = {
+         ...current,
+         ...updates
+         };
+
+         const result = db.prepare(`
+         UPDATE bookings
+         SET status = ?,
+            cancelled_at = ?,
+            refunded_at = ?,
+            refund_amount_cents = ?
+         WHERE reference = ? AND status = ?
+         `).run(
+         updated.status,
+         updated.cancelledAt ?? null,
+         updated.refundedAt ?? null,
+         updated.refundAmountCents ?? null,
+         key,
+         expectedStatus
+         );
+
+         if (result.changes !== 1) {
+         return null;
+         }
+
+         return toBooking(
+         db.prepare("SELECT * FROM bookings WHERE reference = ?")
+            .get(key)
+         );
+         },
+
+          async listBookings() {
+          const rows = db.prepare(
+          "SELECT * FROM bookings").all();
+          return rows.map(toBooking);
+         },
+         async saveWaitlistEntry(entry) {
+            db.prepare(`
+                INSERT INTO waitlist_entries (
+                    id, event_id, tier_id, user_id, quantity,
+                    created_at, status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    status = excluded.status
+            `).run(
+                entry.id,
+                entry.eventId,
+                entry.tierId,
+                entry.userId,
+                entry.quantity,
+                entry.createdAt,
+                entry.status ?? "waiting"
+            );
+
+            return this.getWaitlistEntry(entry.id);
+         },
+
+         async getWaitlistEntry(id) {
+            const row = db.prepare(
+                "SELECT * FROM waitlist_entries WHERE id = ?"
+            ).get(id);
+
+            if (!row) return null;
+
+            return {
+                id: row.id,
+                eventId: row.event_id,
+                tierId: row.tier_id,
+                userId: row.user_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                status: row.status
+            };
+         },
+
+         async findWaitlistEntry(tierId, userId) {
+            const row = db.prepare(`
+                SELECT * FROM waitlist_entries
+                WHERE tier_id = ? AND user_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+            `).get(tierId, userId);
+
+            if (!row) return null;
+
+            return {
+                id: row.id,
+                eventId: row.event_id,
+                tierId: row.tier_id,
+                userId: row.user_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                status: row.status
+            };
+         },
+
+         async listWaitlistEntriesByTier(tierId) {
+            const rows = db.prepare(`
+                SELECT * FROM waitlist_entries
+                WHERE tier_id = ? AND status = 'waiting'
+                ORDER BY created_at ASC, rowid ASC
+            `).all(tierId);
+
+            return rows.map(row => ({
+                id: row.id,
+                eventId: row.event_id,
+                tierId: row.tier_id,
+                userId: row.user_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                status: row.status
+            }));
+         },
+
+         async listOfferedWaitlistEntriesByTier(tierId) {
+            const rows = db.prepare(`
+                SELECT * FROM waitlist_entries
+                WHERE tier_id = ? AND status = 'offered'
+                ORDER BY created_at ASC, rowid ASC
+            `).all(tierId);
+
+            return rows.map(row => ({
+                id: row.id,
+                eventId: row.event_id,
+                tierId: row.tier_id,
+                userId: row.user_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                status: row.status
+            }));
+         },
+
+         async listWaitlistEntriesByUser(userId) {
+         const rows = db.prepare(`
+         SELECT
+            e.*,
+            o.id AS offer_id,
+            o.quantity AS offer_quantity,
+            o.created_at AS offer_created_at,
+            o.expires_at AS offer_expires_at,
+            o.status AS offer_status
+         FROM waitlist_entries e
+         LEFT JOIN waitlist_offers o
+            ON o.waitlist_entry_id = e.id
+         WHERE e.user_id = ?
+         ORDER BY e.created_at DESC
+         `).all(userId);
+
+         return rows.map(row => ({
+         id: row.id,
+         eventId: row.event_id,
+         tierId: row.tier_id,
+         userId: row.user_id,
+         quantity: row.quantity,
+         createdAt: row.created_at,
+         status: row.status,
+         offer: row.offer_id ? {
+            id: row.offer_id,
+            waitlistEntryId: row.id,
+            quantity: row.offer_quantity,
+            createdAt: row.offer_created_at,
+            expiresAt: row.offer_expires_at,
+            status: row.offer_status
+         } : null
+         }));
+         },
+
+         async updateWaitlistEntryIfStatus(id, expectedStatus, updates) {
+            const current = await this.getWaitlistEntry(id);
+
+            if (!current || current.status !== expectedStatus) {
+                return null;
+            }
+
+            const updated = { ...current, ...updates };
+
+            const result = db.prepare(`
+                UPDATE waitlist_entries
+                SET status = ?, quantity = ?
+                WHERE id = ? AND status = ?
+            `).run(
+                updated.status,
+                updated.quantity,
+                id,
+                expectedStatus
+            );
+
+            if (result.changes !== 1) return null;
+
+            return this.getWaitlistEntry(id);
+         },
+
+         async saveWaitlistOffer(offer) {
+            db.prepare(`
+                INSERT INTO waitlist_offers (
+                    id, waitlist_entry_id, quantity,
+                    created_at, expires_at, status
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status
+            `).run(
+                offer.id,
+                offer.waitlistEntryId,
+                offer.quantity,
+                offer.createdAt,
+                offer.expiresAt,
+                offer.status ?? "pending"
+            );
+
+            return this.getWaitlistOffer(offer.id);
+         },
+
+         async getWaitlistOffer(id) {
+            const row = db.prepare(
+                "SELECT * FROM waitlist_offers WHERE id = ?"
+            ).get(id);
+
+            if (!row) return null;
+
+            return {
+                id: row.id,
+                waitlistEntryId: row.waitlist_entry_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                expiresAt: row.expires_at,
+                status: row.status
+            };
+         },
+
+         async getPendingWaitlistOffer(entryId) {
+            const row = db.prepare(`
+                SELECT * FROM waitlist_offers
+                WHERE waitlist_entry_id = ? AND status = 'pending'
+                ORDER BY created_at DESC
+                LIMIT 1
+            `).get(entryId);
+
+            if (!row) return null;
+
+            return {
+                id: row.id,
+                waitlistEntryId: row.waitlist_entry_id,
+                quantity: row.quantity,
+                createdAt: row.created_at,
+                expiresAt: row.expires_at,
+                status: row.status
+            };
+         },
+
+         async updateWaitlistOfferIfStatus(id, expectedStatus, updates) {
+            const current = await this.getWaitlistOffer(id);
+
+            if (!current || current.status !== expectedStatus) {
+                return null;
+            }
+
+            const updated = { ...current, ...updates };
+
+            const result = db.prepare(`
+                UPDATE waitlist_offers
+                SET status = ?
+                WHERE id = ? AND status = ?
+            `).run(updated.status, id, expectedStatus);
+
+            if (result.changes !== 1) return null;
+
+            return this.getWaitlistOffer(id);
+         },
+
+         close() {
+            db.close();
+        }
+           
+        
+    });
 }
